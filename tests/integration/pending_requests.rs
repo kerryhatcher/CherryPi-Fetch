@@ -1,0 +1,61 @@
+use std::time::Duration;
+
+use cherrypi_fetch::render_page;
+
+use crate::common::{mark_public, serve, setup, Reply};
+
+pub async fn page_requests_hold_settling_until_finished() {
+    setup();
+    let server = serve("127.0.0.1:0", |request| {
+        match request.route() {
+        "/slow" => {
+            std::thread::sleep(Duration::from_secs(3));
+            Reply::text("finished POST")
+        }
+        "/hang" => {
+            std::thread::sleep(Duration::from_secs(8));
+            Reply::text("too late")
+        }
+        "/immediate" => Reply::html("<html><head><script>fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.body.textContent=t});</script></head><body>placeholder</body></html>"),
+        "/abort" => Reply::html("<html><head></head><body>aborted<script>setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.abort();fetch('http://127.0.0.1:1/fail', {method:'POST'}).catch(function(){});},400);</script></body></html>"),
+        "/waiting" => Reply::html("<html><head></head><body>waiting<script>setTimeout(function(){fetch('/hang',{method:'POST'});},400);</script></body></html>"),
+        _ => Reply::html("<html><head></head><body><span id='result'>placeholder</span><script>setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.getElementById('result').textContent=t});},400);</script></body></html>"),
+    }
+    });
+    mark_public(&[("127.0.0.1", server.port)]);
+    let base = format!("http://127.0.0.1:{}", server.port);
+    let page = render_page(format!("{base}/").parse().unwrap(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(page.text.contains("finished POST"), "{page:?}");
+    assert!(page.incomplete.is_none(), "{page:?}");
+    let page = render_page(
+        format!("{base}/immediate").parse().unwrap(),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(
+        page.text.contains("finished POST") && page.incomplete.is_none(),
+        "{page:?}"
+    );
+    let page = render_page(
+        format!("{base}/waiting").parse().unwrap(),
+        Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
+    assert!(
+        page.incomplete
+            .as_deref()
+            .is_some_and(|s| s.contains("waiting on")),
+        "{page:?}"
+    );
+    let page = render_page(
+        format!("{base}/abort").parse().unwrap(),
+        Duration::from_secs(6),
+    )
+    .await
+    .unwrap();
+    assert!(page.incomplete.is_none(), "{page:?}");
+}

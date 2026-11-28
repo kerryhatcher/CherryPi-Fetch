@@ -16,6 +16,7 @@
 mod cli;
 #[path = "../common/mod.rs"]
 mod common;
+mod pending_requests;
 mod proxy;
 mod redirect;
 mod redirect_cookies;
@@ -87,6 +88,10 @@ async fn render_scenarios() {
     scenario!(
         failed,
         redirect_xhr::a_script_request_redirect_is_checked_on_every_hop
+    );
+    scenario!(
+        failed,
+        pending_requests::page_requests_hold_settling_until_finished
     );
     scenario!(failed, ssrf::blocks_private_and_non_http_destinations);
     cherrypi_fetch::shutdown_renderer();

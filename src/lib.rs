@@ -44,8 +44,8 @@ use reqwest::header::{
 };
 use servo::{
     CookieSource, EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
-    ServoBuilder, ServoDelegate, SoftwareRenderingContext, StorageType, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
+    ServoBuilder, ServoDelegate, SoftwareRenderingContext, StorageType, UserContentManager,
+    UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
 };
 
 mod guard_proxy;
@@ -487,9 +487,11 @@ const HOP_BY_HOP: &[&str] = &[
 /// make any of those lookups throw. A failed fallback gives empty text, and the
 /// title survives either way.
 const SNAPSHOT_SCRIPT: &str = "(function () {\
+    var pending = 0;\
+    try { var reader = window[Symbol.for('cherrypi.fetch.pendingRequests')]; if (reader) pending = reader(); } catch (_) {}\
     var body = document.body;\
     var title = document.title;\
-    if (!body) { return {title: title, text: '', error_page: ''}; }\
+    if (!body) { return {title: title, text: '', error_page: '', pending_requests: String(pending)}; }\
     var text = body.innerText;\
     if (typeof text !== 'string') {\
         try {\
@@ -512,7 +514,7 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
             (title === 'Certificate error' && query.call(body, '#leave') && query.call(body, '#allow') && query.call(body, '#bytes')) ||\
             (paragraph && paragraph.textContent === 'Servo crashed!' && query.call(body, 'button') && query.call(body, 'pre plaintext'));\
     } catch (_) { error = false; }\
-    return {title: title, text: text, error_page: error ? 'yes' : ''};\
+    return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending)};\
 })()";
 
 /// A rendered page: its title and the visible text, one line per block.
@@ -805,6 +807,7 @@ struct Snapshot {
     samples: u32,
     /// The top-level DOM matches one of Servo’s error templates.
     error_page: bool,
+    pending_requests: usize,
 }
 
 /// Receives the page's resource requests. Every load is held until the render
@@ -1364,7 +1367,12 @@ fn render_one(
     reset_site_state(servo);
     let rendering: Rc<dyn RenderingContext> = context.clone();
     let delegate = Rc::new(PageDelegate::default());
+    let user_content = Rc::new(UserContentManager::new(servo));
+    user_content.add_script(Rc::new(UserScript::from(include_str!(
+        "request_tracker.js"
+    ))));
     let webview: WebView = WebViewBuilder::new(servo, rendering)
+        .user_content_manager(user_content)
         .url(job.url.clone())
         .delegate(delegate.clone())
         .build();
@@ -1450,6 +1458,9 @@ fn render_one(
                         snap.title = string_field(&fields, "title");
                         snap.text = string_field(&fields, "text");
                         snap.error_page = string_field(&fields, "error_page") == "yes";
+                        snap.pending_requests = string_field(&fields, "pending_requests")
+                            .parse()
+                            .unwrap_or(0);
                         snap.samples += 1;
                     }
                 });
@@ -1472,7 +1483,8 @@ fn render_one(
             }
         }
 
-        let network_quiet = proxy.is_idle(now, NETWORK_QUIET)
+        let network_quiet = snapshot.borrow().pending_requests == 0
+            && proxy.is_idle(now, NETWORK_QUIET)
             && delegate
                 .last_request
                 .get()
@@ -1548,10 +1560,10 @@ fn render_one(
             Some(format!(
                 "the page was still loading after {secs}. Some content may be missing."
             ))
-        } else if !proxy.in_flight.is_empty() {
+        } else if snap.pending_requests > 0 || !proxy.in_flight.is_empty() {
             Some(format!(
             "the page was still waiting on {} of its own requests after {secs}. Some content may be missing.",
-            proxy.in_flight.len()
+            snap.pending_requests.max(proxy.in_flight.len())
         ))
         } else {
             Some(format!(
