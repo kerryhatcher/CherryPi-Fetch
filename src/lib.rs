@@ -1394,6 +1394,8 @@ fn render_one(
     let mut loaded_at: Option<Instant> = None;
     let mut last_sample: Option<Instant> = None;
     let mut seen_samples = 0;
+    let mut previous_pending_requests = 0;
+    let mut last_tracked_activity: Option<Instant> = None;
     let mut stable = 0;
     let mut last_text: Option<String> = None;
     let mut settled;
@@ -1443,6 +1445,8 @@ fn render_one(
             last_text = None;
             last_sample = None;
             seen_samples = 0;
+            previous_pending_requests = 0;
+            last_tracked_activity = None;
             let generation = snapshot.borrow().generation.wrapping_add(1);
             *snapshot.borrow_mut() = Snapshot {
                 generation,
@@ -1482,6 +1486,10 @@ fn render_one(
             let snap = snapshot.borrow();
             if snap.samples > seen_samples {
                 seen_samples = snap.samples;
+                if previous_pending_requests > 0 && snap.pending_requests == 0 {
+                    last_tracked_activity = Some(now);
+                }
+                previous_pending_requests = snap.pending_requests;
                 // Compare the sanitized text: a page that is only control
                 // characters has no text to settle on.
                 let sample = sanitize_control(&snap.text);
@@ -1494,7 +1502,11 @@ fn render_one(
             }
         }
 
+        if snapshot.borrow().pending_requests > 0 {
+            last_tracked_activity = Some(now);
+        }
         let network_quiet = snapshot.borrow().pending_requests == 0
+            && last_tracked_activity.is_none_or(|t| now.duration_since(t) >= NETWORK_QUIET)
             && proxy.is_idle(now, NETWORK_QUIET)
             && delegate
                 .last_request

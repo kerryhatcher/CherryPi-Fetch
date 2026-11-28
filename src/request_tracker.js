@@ -71,7 +71,7 @@
                     var request = this;
                     var previous = active.get(request);
                     var token = {};
-                    token.finish = function () { retire(request, token); };
+                    token.finish = function () { if (request.readyState === 4) retire(request, token); };
                     request.addEventListener('loadend', token.finish);
                     active.set(request, token);
                     pending++;
