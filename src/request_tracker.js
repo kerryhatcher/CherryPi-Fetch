@@ -4,12 +4,12 @@
     var key = Symbol.for('cherrypi.fetch.pendingRequests');
     var completedKey = Symbol.for('cherrypi.fetch.completedRequests');
     var installerKey = Symbol.for('cherrypi.fetch.installTracker');
+    var completed = 0;
+    try { Object.defineProperty(window, completedKey, { value: function () { return completed; } }); } catch (_) {}
     function install(window) {
     try {
         if (window[key]) return;
         var pending = 0;
-        var completed = 0;
-        Object.defineProperty(window, completedKey, { value: function () { return completed; } });
         Object.defineProperty(window, key, { value: function () { return pending; } });
         var originalFetch = window.fetch;
         if (typeof originalFetch === 'function') {

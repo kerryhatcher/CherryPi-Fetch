@@ -489,12 +489,12 @@ const HOP_BY_HOP: &[&str] = &[
 const SNAPSHOT_SCRIPT: &str = "(function () {\
     var pending = 0, completed = 0;\
     try { var install = window[Symbol.for('cherrypi.fetch.installTracker')]; if (install) install(); } catch (_) {}\
+    try { var finished = window[Symbol.for('cherrypi.fetch.completedRequests')]; if (finished) completed = finished(); } catch (_) {}\
     var seen = [];\
     function count(win, depth) {\
         if (depth > 32 || seen.indexOf(win) !== -1) return;\
         seen.push(win);\
         try { var reader = win[Symbol.for('cherrypi.fetch.pendingRequests')]; if (reader) pending += reader(); } catch (_) {}\
-        try { var finished = win[Symbol.for('cherrypi.fetch.completedRequests')]; if (finished) completed += finished(); } catch (_) {}\
         try {\
             var frames = win.frames;\
             for (var i = 0; i < frames.length; i++) { try { count(frames[i], depth + 1); } catch (_) {} }\
