@@ -32,8 +32,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -530,7 +530,17 @@ struct Job {
     timeout: Duration,
     /// Runtime for the HTTP requests made on the page's behalf.
     runtime: tokio::runtime::Handle,
-    reply: mpsc::Sender<Result<RenderedPage, String>>,
+    cancelled: Arc<AtomicBool>,
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+    reply: tokio::sync::oneshot::Sender<Result<RenderedPage, String>>,
+}
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 /// The running render thread. Dropping its job sender ends the thread, and
@@ -562,8 +572,7 @@ pub async fn render_page(url: url::Url, timeout: Duration) -> Result<RenderedPag
     if timeout.is_zero() || timeout > MAX_TIMEOUT {
         return Err(RenderError::InvalidTimeout);
     }
-    // One deadline for the address check and the render, so the total stays
-    // inside the caller's budget.
+    // Address checking consumes part of the budget, but queue time does not.
     let deadline = Instant::now() + timeout;
     let url = strip_userinfo(url);
     if let Err(e) = check_scheme(&url) {
@@ -582,25 +591,33 @@ pub async fn render_page(url: url::Url, timeout: Duration) -> Result<RenderedPag
         }
     }
     let remaining = time_left(deadline);
-    let runtime = tokio::runtime::Handle::current();
-    let result = tokio::task::spawn_blocking(move || -> Result<RenderedPage, String> {
-        let jobs = renderer()?;
-        let (reply, result) = mpsc::channel();
-        jobs.send(Job {
-            url,
-            timeout: remaining,
-            runtime,
-            reply,
-        })
-        .map_err(|_| "Servo render thread is not running".to_string())?;
-        result
-            .recv_timeout(remaining + REPLY_SLACK)
-            .map_err(|e| format!("render did not finish: {e}"))?
+    let jobs = renderer().map_err(RenderError::Failed)?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _cancel_guard = CancelOnDrop(cancelled.clone());
+    let (started, start) = tokio::sync::oneshot::channel();
+    let (reply, result) = tokio::sync::oneshot::channel();
+    jobs.send(Job {
+        url,
+        timeout: remaining,
+        runtime: tokio::runtime::Handle::current(),
+        cancelled,
+        started: Some(started),
+        reply,
     })
-    .await
-    .map_err(|e| format!("render task failed: {e}"))
-    .and_then(|r| r);
-    result.map_err(RenderError::Failed)
+    .map_err(|_| RenderError::Failed("Servo render thread is not running".to_string()))?;
+    // Do not retain a sender while waiting: shutdown must be able to close the queue.
+    drop(jobs);
+    if start.await.is_err() {
+        return result
+            .await
+            .unwrap_or_else(|_| Err("Servo render thread is not running".into()))
+            .map_err(RenderError::Failed);
+    }
+    tokio::time::timeout(remaining + REPLY_SLACK, result)
+        .await
+        .map_err(|_| RenderError::Failed("render did not finish in time".into()))?
+        .map_err(|_| RenderError::Failed("Servo render thread is not running".into()))?
+        .map_err(RenderError::Failed)
 }
 
 /// The time left before `deadline`, which may be zero.
@@ -728,7 +745,11 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
         };
     let _ = context.make_current();
 
-    for job in jobs {
+    for mut job in jobs {
+        if job.cancelled.load(Ordering::Acquire) {
+            continue;
+        }
+        let _ = job.started.take().unwrap().send(());
         let result = render_one(&servo, &context, &job);
         let _ = job.reply.send(result);
     }
@@ -1345,7 +1366,13 @@ fn render_one(
     #[cfg(feature = "__test-hooks")]
     let mut forced_failure = false;
 
+    let mut cancelled = false;
     loop {
+        if job.cancelled.load(Ordering::Acquire) {
+            cancelled = true;
+            settled = false;
+            break;
+        }
         // Servo's callbacks run inside spin_event_loop, so no RefCell borrow is
         // held across this call.
         servo.spin_event_loop();
@@ -1448,6 +1475,9 @@ fn render_one(
     }
 
     let result = (|| {
+        if cancelled {
+            return Err("render cancelled".to_string());
+        }
         #[cfg(feature = "__test-hooks")]
         if forced_failure {
             return Err("test failure with pending work".to_string());
@@ -1907,6 +1937,51 @@ mod tests {
                 Err(RenderError::InvalidTimeout)
             );
         }
+
+        // Abandon an active render and one queued behind it. The queued URL
+        // must never be requested, and the next job must not wait for 30s.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let queued_url: url::Url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let slow = serve("<html><body>waiting<script>fetch('/hang')</script></body></html>");
+        let active = tokio::spawn(render_page(slow, Duration::from_secs(30)));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let queued = tokio::spawn(render_page(queued_url, Duration::from_secs(30)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        queued.abort();
+        let _ = queued.await;
+        active.abort();
+        let _ = active.await;
+        let next = tokio::time::timeout(
+            Duration::from_secs(8),
+            render_page(
+                serve("<html><body>next</body></html>"),
+                Duration::from_secs(5),
+            ),
+        )
+        .await
+        .expect("cancelled render blocked the next job")
+        .expect("next render failed");
+        assert!(next.text.contains("next"));
+        assert!(listener.accept().is_err(), "cancelled queued job started");
+
+        // The second render waits longer than its budget and reply slack in
+        // the queue, then still gets its own budget after it starts.
+        let slow = serve("<html><body><div id='out'>waiting</div><script>setInterval(() => { document.getElementById('out').textContent += 'x'; }, 100)</script></body></html>");
+        let first = tokio::spawn(render_page(slow, Duration::from_secs(14)));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let second = tokio::spawn(render_page(
+            serve("<html><body>second</body></html>"),
+            Duration::from_secs(2),
+        ));
+        assert!(first.await.unwrap().is_ok());
+        let second = second
+            .await
+            .unwrap()
+            .expect("queued render timed out before starting");
+        assert!(second.text.contains("second"));
 
         shutdown_renderer();
         shutdown_renderer();
