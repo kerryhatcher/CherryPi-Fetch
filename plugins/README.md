@@ -93,6 +93,11 @@ manifests to agree with each other, and to equal `Cargo.toml` once the crate
 reaches their version. On a branch that prepares a release, the manifests may
 be ahead of `Cargo.toml`, but never behind.
 
+Versions are compared with SemVer 2.0.0 precedence, not as strings, so
+`0.2.0-rc.1` is behind `0.2.0` and `0.9.0` is behind `0.10.0`.
+`scripts/test-check-plugin-versions.sh` checks the precedence matrix and the
+manifest rules; CI runs it next to the check itself.
+
 ## Sources checked (2026-11-26)
 
 - **Claude Code 2.1.332:** `claude plugin --help` and
