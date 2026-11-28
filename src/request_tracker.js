@@ -54,21 +54,22 @@
                 var open = xhr.open;
                 var send = xhr.send;
                 function retire(request, token) {
-                    if (active.get(request) === token) {
-                        active.delete(request);
+                    if (!token.done) {
+                        token.done = true;
+                        if (active.get(request) === token) active.delete(request);
                         pending--;
                     }
                     request.removeEventListener('loadend', token.finish);
                 }
                 xhr.open = function () {
                     var token = active.get(this);
+                    var result = open.apply(this, arguments);
                     if (token) retire(this, token);
-                    return open.apply(this, arguments);
+                    return result;
                 };
                 xhr.send = function () {
                     var request = this;
                     var previous = active.get(request);
-                    if (previous) retire(request, previous);
                     var token = {};
                     token.finish = function () { retire(request, token); };
                     request.addEventListener('loadend', token.finish);
@@ -76,9 +77,14 @@
                     pending++;
                     try {
                         var result = send.apply(request, arguments);
+                        if (previous) retire(request, previous);
                         if (request.readyState === 4) retire(request, token);
                         return result;
-                    } catch (error) { retire(request, token); throw error; }
+                    } catch (error) {
+                        retire(request, token);
+                        if (previous && !previous.done) active.set(request, previous);
+                        throw error;
+                    }
                 };
             } catch (_) {}
         }

@@ -27,6 +27,9 @@ pub async fn page_requests_hold_settling_until_finished() {
         "/frame-page" => Reply::html("<html><body>parent<iframe src='/frame'></iframe></body></html>"),
         "/frame" => Reply::html("<html><body>frame<script>window.addEventListener('load',function(){setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){parent.document.body.append(t)})},400)});</script></body></html>"),
         "/reopen" => Reply::html("<html><body>placeholder<script>window.addEventListener('load',function(){setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.open('GET','/unused');document.body.textContent='reopened'},400)});</script></body></html>"),
+        "/invalid-open" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var caught=false,x=new XMLHttpRequest();x.open('POST','/slow');x.onload=function(){document.body.textContent=caught?'finished POST':'open did not throw'};x.send();try{x.open('CONNECT','/slow')}catch(e){caught=true;document.body.textContent='open rejected'}},400);</script></body></html>"),
+        "/duplicate-send" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var caught=false,x=new XMLHttpRequest();x.open('POST','/slow');x.onload=function(){document.body.textContent=caught?'finished POST':'send did not throw'};x.send();try{x.send()}catch(e){caught=true;document.body.textContent='send rejected'}},400);</script></body></html>"),
+        "/stream-timeout" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.text()}).then(function(t){document.body.textContent=t})},400);</script></body></html>"),
         "/waiting" => Reply::html("<html><head></head><body>waiting<script>setTimeout(function(){fetch('/hang',{method:'POST'});},400);</script></body></html>"),
         _ => Reply::html("<html><head></head><body><span id='result'>placeholder</span><script>window.addEventListener('load',function(){setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.getElementById('result').textContent=t});},400)});</script></body></html>"),
     }
@@ -61,6 +64,19 @@ pub async fn page_requests_hold_settling_until_finished() {
         "{page:?}"
     );
     let page = render_page(
+        format!("{base}/stream-timeout").parse().unwrap(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert!(page.text.contains("headers received"), "{page:?}");
+    assert!(
+        page.incomplete
+            .as_deref()
+            .is_some_and(|s| s.contains("still waiting on its own requests")),
+        "{page:?}"
+    );
+    let page = render_page(
         format!("{base}/abort").parse().unwrap(),
         Duration::from_secs(6),
     )
@@ -73,6 +89,8 @@ pub async fn page_requests_hold_settling_until_finished() {
     assert!(page.incomplete.is_none(), "{page:?}");
     for (path, marker) in [
         ("stream-page", "stream finished"),
+        ("invalid-open", "finished POST"),
+        ("duplicate-send", "finished POST"),
         ("frame-page", "finished POST"),
         ("reopen", "reopened"),
     ] {
