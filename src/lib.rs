@@ -2008,23 +2008,39 @@ mod tests {
 
         // The second render waits longer than its budget and reply slack in
         // the queue, then still gets its own budget after it starts.
-        let slow = serve("<html><body><div id='out'>waiting</div><script>setInterval(() => { document.getElementById('out').textContent += 'x'; }, 100)</script></body></html>");
-        let first = tokio::spawn(render_page(slow, Duration::from_secs(14)));
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let mut second = Box::pin(render_page(
-            serve("<html><body>second</body></html>"),
-            Duration::from_secs(2),
-        ));
-        std::future::poll_fn(|cx| {
-            assert!(second.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
+        let (slow, mut hits) = serve_with_hits("<html><body><div id='out'>waiting</div><script>setInterval(() => { document.getElementById('out').textContent += 'x'; }, 100)</script></body></html>");
+        let first = tokio::spawn(render_page(slow, Duration::from_secs(20)));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while hits.recv().await.as_deref() != Some("/") {}
         })
-        .await;
-        let queued_at = Instant::now();
+        .await
+        .expect("first render request was not observed");
+        let (polled, first_poll) = tokio::sync::oneshot::channel();
+        let second = tokio::spawn(async move {
+            let mut render = Box::pin(render_page(
+                serve("<html><body>second</body></html>"),
+                Duration::from_secs(2),
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(render.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let _ = polled.send(Instant::now());
+            render.await
+        });
+        let queued_at = first_poll.await.expect("second render was not polled");
+        tokio::time::sleep(Duration::from_secs(2) + REPLY_SLACK + Duration::from_secs(1)).await;
+        assert!(
+            !first.is_finished(),
+            "first render left the worker too early"
+        );
+        assert!(!second.is_finished(), "queued render completed too early");
         assert!(first.await.unwrap().is_ok());
         assert!(queued_at.elapsed() > Duration::from_secs(2) + REPLY_SLACK);
         let second = second
             .await
+            .expect("queued render task failed")
             .expect("queued render timed out before starting");
         assert!(second.text.contains("second"));
 
