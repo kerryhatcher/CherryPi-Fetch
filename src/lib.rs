@@ -487,13 +487,14 @@ const HOP_BY_HOP: &[&str] = &[
 /// make any of those lookups throw. A failed fallback gives empty text, and the
 /// title survives either way.
 const SNAPSHOT_SCRIPT: &str = "(function () {\
-    var pending = 0;\
+    var pending = 0, completed = 0;\
     try { var install = window[Symbol.for('cherrypi.fetch.installTracker')]; if (install) install(); } catch (_) {}\
     var seen = [];\
     function count(win, depth) {\
         if (depth > 32 || seen.indexOf(win) !== -1) return;\
         seen.push(win);\
         try { var reader = win[Symbol.for('cherrypi.fetch.pendingRequests')]; if (reader) pending += reader(); } catch (_) {}\
+        try { var finished = win[Symbol.for('cherrypi.fetch.completedRequests')]; if (finished) completed += finished(); } catch (_) {}\
         try {\
             var frames = win.frames;\
             for (var i = 0; i < frames.length; i++) { try { count(frames[i], depth + 1); } catch (_) {} }\
@@ -502,7 +503,7 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
     count(window, 0);\
     var body = document.body;\
     var title = document.title;\
-    if (!body) { return {title: title, text: '', error_page: '', pending_requests: String(pending)}; }\
+    if (!body) { return {title: title, text: '', error_page: '', pending_requests: String(pending), completed_requests: String(completed)}; }\
     var text = body.innerText;\
     if (typeof text !== 'string') {\
         try {\
@@ -525,7 +526,7 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
             (title === 'Certificate error' && query.call(body, '#leave') && query.call(body, '#allow') && query.call(body, '#bytes')) ||\
             (paragraph && paragraph.textContent === 'Servo crashed!' && query.call(body, 'button') && query.call(body, 'pre plaintext'));\
     } catch (_) { error = false; }\
-    return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending)};\
+    return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
 })()";
 
 /// A rendered page: its title and the visible text, one line per block.
@@ -819,6 +820,7 @@ struct Snapshot {
     /// The top-level DOM matches one of Servo’s error templates.
     error_page: bool,
     pending_requests: usize,
+    completed_requests: usize,
 }
 
 /// Receives the page's resource requests. Every load is held until the render
@@ -1394,7 +1396,7 @@ fn render_one(
     let mut loaded_at: Option<Instant> = None;
     let mut last_sample: Option<Instant> = None;
     let mut seen_samples = 0;
-    let mut previous_pending_requests = 0;
+    let mut seen_completed = 0;
     let mut last_tracked_activity: Option<Instant> = None;
     let mut stable = 0;
     let mut last_text: Option<String> = None;
@@ -1445,7 +1447,7 @@ fn render_one(
             last_text = None;
             last_sample = None;
             seen_samples = 0;
-            previous_pending_requests = 0;
+            seen_completed = 0;
             last_tracked_activity = None;
             let generation = snapshot.borrow().generation.wrapping_add(1);
             *snapshot.borrow_mut() = Snapshot {
@@ -1476,6 +1478,9 @@ fn render_one(
                         snap.pending_requests = string_field(&fields, "pending_requests")
                             .parse()
                             .unwrap_or(0);
+                        snap.completed_requests = string_field(&fields, "completed_requests")
+                            .parse()
+                            .unwrap_or(0);
                         snap.samples += 1;
                     }
                 });
@@ -1486,10 +1491,10 @@ fn render_one(
             let snap = snapshot.borrow();
             if snap.samples > seen_samples {
                 seen_samples = snap.samples;
-                if previous_pending_requests > 0 && snap.pending_requests == 0 {
+                if snap.pending_requests > 0 || snap.completed_requests > seen_completed {
                     last_tracked_activity = Some(now);
                 }
-                previous_pending_requests = snap.pending_requests;
+                seen_completed = snap.completed_requests;
                 // Compare the sanitized text: a page that is only control
                 // characters has no text to settle on.
                 let sample = sanitize_control(&snap.text);

@@ -2,11 +2,14 @@
 // requests during parsing and cross-origin frames can escape parent attachment.
 (function () {
     var key = Symbol.for('cherrypi.fetch.pendingRequests');
+    var completedKey = Symbol.for('cherrypi.fetch.completedRequests');
     var installerKey = Symbol.for('cherrypi.fetch.installTracker');
     function install(window) {
     try {
         if (window[key]) return;
         var pending = 0;
+        var completed = 0;
+        Object.defineProperty(window, completedKey, { value: function () { return completed; } });
         Object.defineProperty(window, key, { value: function () { return pending; } });
         var originalFetch = window.fetch;
         if (typeof originalFetch === 'function') {
@@ -15,7 +18,7 @@
                     var result = originalFetch.apply(this, arguments);
                     pending++;
                     var done = false;
-                    function finish() { if (!done) { done = true; pending--; } }
+                    function finish() { if (!done) { done = true; pending--; completed++; } }
                     try { result.then(finish, finish); } catch (_) { finish(); }
                     return result;
                 };
@@ -29,7 +32,7 @@
                 prototype[name] = function () {
                     pending++;
                     var done = false;
-                    function finish() { if (!done) { done = true; pending--; } }
+                    function finish() { if (!done) { done = true; pending--; completed++; } }
                     try {
                         var result = original.apply(this, arguments);
                         result.then(finish, finish);
@@ -58,6 +61,7 @@
                         token.done = true;
                         if (active.get(request) === token) active.delete(request);
                         pending--;
+                        completed++;
                     }
                     request.removeEventListener('loadend', token.finish);
                 }

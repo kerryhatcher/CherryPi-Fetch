@@ -22,7 +22,7 @@ pub async fn page_requests_hold_settling_until_finished() {
             Reply::text("too late")
         }
         "/delayed-update" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(){setTimeout(function(){document.body.textContent='delayed update'},500)})},400);</script></body></html>"),
-        "/xhr-reuse" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var x=new XMLHttpRequest(), first=true;x.onload=function(){if(first){first=false;x.open('POST','/slow');x.send()}else{document.body.textContent='second POST finished'}};x.open('POST','/immediate-response');x.send()},400);</script></body></html>"),
+        "/xhr-reuse" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var x=new XMLHttpRequest(), first=true;x.onload=function(){if(first){first=false;x.open('POST','/slow');x.send();x.dispatchEvent(new Event('loadend'))}else{document.body.textContent='second POST finished'}};x.open('POST','/immediate-response');x.send()},400);</script></body></html>"),
         "/immediate-response" => Reply::text("first POST"),
         "/immediate" => Reply::html("<html><head><script>fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.body.textContent=t});</script></head><body>placeholder</body></html>"),
         "/abort" => Reply::html("<html><body><script>setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.abort();document.body.append('xhr aborted ');fetch('http://127.0.0.1:1/fail', {method:'POST'}).catch(function(){document.body.append('fetch rejected')});},400);</script></body></html>"),
