@@ -531,7 +531,7 @@ struct Job {
     /// Runtime for the HTTP requests made on the page's behalf.
     runtime: tokio::runtime::Handle,
     cancelled: Arc<AtomicBool>,
-    started: Option<tokio::sync::oneshot::Sender<()>>,
+    started: Option<tokio::sync::oneshot::Sender<Instant>>,
     reply: tokio::sync::oneshot::Sender<Result<RenderedPage, String>>,
 }
 
@@ -559,6 +559,7 @@ enum Lifecycle {
 }
 
 static RENDERER: Mutex<Lifecycle> = Mutex::new(Lifecycle::NotStarted);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Render `url` in Servo and return its title and text. The page is loaded
 /// fresh every call. Errors cover startup failures, a page that never produced
@@ -607,17 +608,23 @@ pub async fn render_page(url: url::Url, timeout: Duration) -> Result<RenderedPag
     .map_err(|_| RenderError::Failed("Servo render thread is not running".to_string()))?;
     // Do not retain a sender while waiting: shutdown must be able to close the queue.
     drop(jobs);
-    if start.await.is_err() {
-        return result
-            .await
-            .unwrap_or_else(|_| Err("Servo render thread is not running".into()))
-            .map_err(RenderError::Failed);
-    }
-    tokio::time::timeout(remaining + REPLY_SLACK, result)
-        .await
-        .map_err(|_| RenderError::Failed("render did not finish in time".into()))?
-        .map_err(|_| RenderError::Failed("Servo render thread is not running".into()))?
-        .map_err(RenderError::Failed)
+    let started_at = match start.await {
+        Ok(started_at) => started_at,
+        Err(_) => {
+            return result
+                .await
+                .unwrap_or_else(|_| Err("Servo render thread is not running".into()))
+                .map_err(RenderError::Failed);
+        }
+    };
+    tokio::time::timeout_at(
+        tokio::time::Instant::from_std(started_at + remaining + REPLY_SLACK),
+        result,
+    )
+    .await
+    .map_err(|_| RenderError::Failed("render did not finish in time".into()))?
+    .map_err(|_| RenderError::Failed("Servo render thread is not running".into()))?
+    .map_err(RenderError::Failed)
 }
 
 /// The time left before `deadline`, which may be zero.
@@ -662,7 +669,10 @@ pub fn shutdown_renderer() {
     // Mark the renderer shut down before waiting, so no render can start a
     // second Servo while this one stops.
     let previous = match RENDERER.lock() {
-        Ok(mut guard) => std::mem::replace(&mut *guard, Lifecycle::ShutDown),
+        Ok(mut guard) => {
+            SHUTTING_DOWN.store(true, Ordering::Release);
+            std::mem::replace(&mut *guard, Lifecycle::ShutDown)
+        }
         Err(_) => return,
     };
     if let Lifecycle::Running(RenderThread { jobs, handle }) = previous {
@@ -746,11 +756,15 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
     let _ = context.make_current();
 
     for mut job in jobs {
+        if SHUTTING_DOWN.load(Ordering::Acquire) {
+            break;
+        }
         if job.cancelled.load(Ordering::Acquire) {
             continue;
         }
-        let _ = job.started.take().unwrap().send(());
-        let result = render_one(&servo, &context, &job);
+        let started_at = Instant::now();
+        let _ = job.started.take().unwrap().send(started_at);
+        let result = render_one(&servo, &context, &job, started_at);
         let _ = job.reply.send(result);
     }
 }
@@ -1345,6 +1359,7 @@ fn render_one(
     servo: &Servo,
     context: &Rc<SoftwareRenderingContext>,
     job: &Job,
+    started_at: Instant,
 ) -> Result<RenderedPage, String> {
     reset_site_state(servo);
     let rendering: Rc<dyn RenderingContext> = context.clone();
@@ -1356,7 +1371,7 @@ fn render_one(
     let mut proxy = Proxy::new(job.runtime.clone(), allow_private_networks());
 
     let snapshot = Rc::new(RefCell::new(Snapshot::default()));
-    let deadline = Instant::now() + job.timeout;
+    let deadline = started_at + job.timeout;
     let mut loaded_at: Option<Instant> = None;
     let mut last_sample: Option<Instant> = None;
     let mut seen_samples = 0;
@@ -1661,6 +1676,7 @@ fn string_field(fields: &HashMap<String, JSValue>, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
 
@@ -1729,17 +1745,28 @@ mod tests {
     /// Serve `page` at `/`. `/hang` never answers, and `/cookies` echoes the
     /// request's Cookie header and sets `server=2`.
     fn serve(page: &'static str) -> url::Url {
+        serve_with_hits(page).0
+    }
+
+    fn serve_with_hits(
+        page: &'static str,
+    ) -> (url::Url, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let (hits, received) = tokio::sync::mpsc::unbounded_channel();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                thread::spawn(move || handle(stream, page));
+                let hits = hits.clone();
+                thread::spawn(move || handle(stream, page, hits));
             }
         });
-        url::Url::parse(&format!("http://{addr}/")).unwrap()
+        (
+            url::Url::parse(&format!("http://{addr}/")).unwrap(),
+            received,
+        )
     }
 
-    fn handle(mut stream: TcpStream, page: &str) {
+    fn handle(mut stream: TcpStream, page: &str, hits: tokio::sync::mpsc::UnboundedSender<String>) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request_line = String::new();
         let _ = reader.read_line(&mut request_line);
@@ -1756,6 +1783,7 @@ mod tests {
             }
         }
         let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+        let _ = hits.send(path.to_string());
         let (status, content_type, extra, body) = match path {
             "/hang" => {
                 thread::sleep(Duration::from_secs(600));
@@ -1945,13 +1973,24 @@ mod tests {
         let queued_url: url::Url = format!("http://{}/", listener.local_addr().unwrap())
             .parse()
             .unwrap();
-        let slow = serve("<html><body>waiting<script>fetch('/hang')</script></body></html>");
+        let (slow, mut hits) =
+            serve_with_hits("<html><body>waiting<script>fetch('/hang')</script></body></html>");
         let active = tokio::spawn(render_page(slow, Duration::from_secs(30)));
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let queued = tokio::spawn(render_page(queued_url, Duration::from_secs(30)));
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        queued.abort();
-        let _ = queued.await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while hits.recv().await.as_deref() != Some("/hang") {}
+        })
+        .await
+        .expect("stalled request was not observed");
+        let mut queued = Box::pin(render_page(queued_url, Duration::from_secs(30)));
+        std::future::poll_fn(|cx| {
+            assert!(
+                queued.as_mut().poll(cx).is_pending(),
+                "queued job completed unexpectedly"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(queued);
         active.abort();
         let _ = active.await;
         let next = tokio::time::timeout(
@@ -1972,18 +2011,59 @@ mod tests {
         let slow = serve("<html><body><div id='out'>waiting</div><script>setInterval(() => { document.getElementById('out').textContent += 'x'; }, 100)</script></body></html>");
         let first = tokio::spawn(render_page(slow, Duration::from_secs(14)));
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let second = tokio::spawn(render_page(
+        let mut second = Box::pin(render_page(
             serve("<html><body>second</body></html>"),
             Duration::from_secs(2),
         ));
+        std::future::poll_fn(|cx| {
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let queued_at = Instant::now();
         assert!(first.await.unwrap().is_ok());
+        assert!(queued_at.elapsed() > Duration::from_secs(2) + REPLY_SLACK);
         let second = second
             .await
-            .unwrap()
             .expect("queued render timed out before starting");
         assert!(second.text.contains("second"));
 
-        shutdown_renderer();
+        // A queued caller is released when shutdown stops the worker.
+        let (slow, mut hits) =
+            serve_with_hits("<html><body>waiting<script>fetch('/hang')</script></body></html>");
+        let active = tokio::spawn(render_page(slow, Duration::from_secs(30)));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while hits.recv().await.as_deref() != Some("/hang") {}
+        })
+        .await
+        .expect("stalled request was not observed");
+        let mut queued = Box::pin(render_page(
+            serve("<html><body>queued</body></html>"),
+            Duration::from_secs(30),
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(queued.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let shutdown = tokio::task::spawn_blocking(shutdown_renderer);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !SHUTTING_DOWN.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("shutdown did not begin");
+        active.abort();
+        let _ = active.await;
+        let queued_result = tokio::time::timeout(Duration::from_secs(5), queued)
+            .await
+            .expect("queued caller remained blocked");
+        assert!(
+            matches!(queued_result, Err(RenderError::Failed(_))),
+            "{queued_result:?}"
+        );
+        shutdown.await.unwrap();
         shutdown_renderer();
         let after = render_page(url, Duration::from_secs(5)).await;
         assert!(
