@@ -1,7 +1,9 @@
-// Servo installs user scripts for each document. Keep the counter private and
-// expose only a non-enumerable reader for the snapshot script.
+// Servo 0.8 installs user scripts only in the top-level document. Child inline
+// requests during parsing and cross-origin frames can escape parent attachment.
 (function () {
     var key = Symbol.for('cherrypi.fetch.pendingRequests');
+    var installerKey = Symbol.for('cherrypi.fetch.installTracker');
+    function install(window) {
     try {
         if (window[key]) return;
         var pending = 0;
@@ -19,30 +21,87 @@
                 };
             } catch (_) {}
         }
-        var xhr = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
-        if (xhr && typeof xhr.send === 'function') {
+        // Count active body reads, not unread responses.
+        function wrapPromiseMethod(prototype, name) {
             try {
-                var send = xhr.send;
-                xhr.send = function () {
-                    var request = this;
-                    var done = false;
-                    function finish() {
-                        if (!done) {
-                            done = true;
-                            pending--;
-                            request.removeEventListener('loadend', finish);
-                        }
-                    }
-                    request.addEventListener('loadend', finish);
+                if (!prototype || typeof prototype[name] !== 'function') return;
+                var original = prototype[name];
+                prototype[name] = function () {
                     pending++;
+                    var done = false;
+                    function finish() { if (!done) { done = true; pending--; } }
                     try {
-                        var result = send.apply(request, arguments);
-                        // Synchronous requests may finish before send returns.
-                        if (request.readyState === 4) finish();
+                        var result = original.apply(this, arguments);
+                        result.then(finish, finish);
                         return result;
                     } catch (error) { finish(); throw error; }
                 };
             } catch (_) {}
         }
+        try {
+            var response = window.Response && window.Response.prototype;
+            ['text', 'json', 'arrayBuffer', 'blob', 'bytes', 'formData'].forEach(function (name) {
+                wrapPromiseMethod(response, name);
+            });
+        } catch (_) {}
+        try {
+            wrapPromiseMethod(window.ReadableStreamDefaultReader && window.ReadableStreamDefaultReader.prototype, 'read');
+        } catch (_) {}
+        var xhr = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+        if (xhr && typeof xhr.send === 'function' && typeof xhr.open === 'function') {
+            try {
+                var active = new WeakMap();
+                var open = xhr.open;
+                var send = xhr.send;
+                function retire(request, token) {
+                    if (active.get(request) === token) {
+                        active.delete(request);
+                        pending--;
+                    }
+                    request.removeEventListener('loadend', token.finish);
+                }
+                xhr.open = function () {
+                    var token = active.get(this);
+                    if (token) retire(this, token);
+                    return open.apply(this, arguments);
+                };
+                xhr.send = function () {
+                    var request = this;
+                    var previous = active.get(request);
+                    if (previous) retire(request, previous);
+                    var token = {};
+                    token.finish = function () { retire(request, token); };
+                    request.addEventListener('loadend', token.finish);
+                    active.set(request, token);
+                    pending++;
+                    try {
+                        var result = send.apply(request, arguments);
+                        if (request.readyState === 4) retire(request, token);
+                        return result;
+                    } catch (error) { retire(request, token); throw error; }
+                };
+            } catch (_) {}
+        }
     } catch (_) {}
+    }
+    function attach(win, seen, depth) {
+        if (depth > 32 || seen.indexOf(win) !== -1) return;
+        seen.push(win);
+        try { install(win); } catch (_) {}
+        try {
+            var frames = win.frames;
+            for (var i = 0; i < frames.length; i++) {
+                try { attach(frames[i], seen, depth + 1); } catch (_) {}
+            }
+        } catch (_) {}
+    }
+    function attachFrames() { attach(window, [], 0); }
+    try { Object.defineProperty(window, installerKey, { value: attachFrames }); } catch (_) {}
+    install(window);
+    // Capturing load reaches iframe elements; observe additions before their load.
+    try {
+        document.addEventListener('load', attachFrames, true);
+        new MutationObserver(attachFrames).observe(document, { childList: true, subtree: true });
+    } catch (_) {}
+    attachFrames();
 })();

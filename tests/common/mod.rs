@@ -47,6 +47,7 @@ pub struct Reply {
     pub status: &'static str,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub body_delay: Duration,
 }
 
 impl Reply {
@@ -66,6 +67,7 @@ impl Reply {
             status: "200 OK",
             headers: vec![("Content-Type".into(), content_type.into())],
             body,
+            body_delay: Duration::ZERO,
         }
     }
 
@@ -75,6 +77,7 @@ impl Reply {
             status: "302 Found",
             headers: vec![("Location".into(), location.into())],
             body: Vec::new(),
+            body_delay: Duration::ZERO,
         }
     }
 
@@ -83,6 +86,7 @@ impl Reply {
             status: "404 Not Found",
             headers: Vec::new(),
             body: b"not found".to_vec(),
+            body_delay: Duration::ZERO,
         }
     }
 
@@ -178,6 +182,10 @@ where
         reply.body.len()
     ));
     let _ = stream.write_all(head.as_bytes());
+    if !reply.body_delay.is_zero() {
+        let _ = stream.flush();
+        thread::sleep(reply.body_delay);
+    }
     // A HEAD response carries the headers of the GET it stands for, but no body.
     if method != "HEAD" {
         let _ = stream.write_all(&reply.body);

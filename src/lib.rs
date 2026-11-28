@@ -488,7 +488,18 @@ const HOP_BY_HOP: &[&str] = &[
 /// title survives either way.
 const SNAPSHOT_SCRIPT: &str = "(function () {\
     var pending = 0;\
-    try { var reader = window[Symbol.for('cherrypi.fetch.pendingRequests')]; if (reader) pending = reader(); } catch (_) {}\
+    try { var install = window[Symbol.for('cherrypi.fetch.installTracker')]; if (install) install(); } catch (_) {}\
+    var seen = [];\
+    function count(win, depth) {\
+        if (depth > 32 || seen.indexOf(win) !== -1) return;\
+        seen.push(win);\
+        try { var reader = win[Symbol.for('cherrypi.fetch.pendingRequests')]; if (reader) pending += reader(); } catch (_) {}\
+        try {\
+            var frames = win.frames;\
+            for (var i = 0; i < frames.length; i++) { try { count(frames[i], depth + 1); } catch (_) {} }\
+        } catch (_) {}\
+    }\
+    count(window, 0);\
     var body = document.body;\
     var title = document.title;\
     if (!body) { return {title: title, text: '', error_page: '', pending_requests: String(pending)}; }\
@@ -1562,8 +1573,7 @@ fn render_one(
             ))
         } else if snap.pending_requests > 0 || !proxy.in_flight.is_empty() {
             Some(format!(
-            "the page was still waiting on {} of its own requests after {secs}. Some content may be missing.",
-            snap.pending_requests.max(proxy.in_flight.len())
+            "the page was still waiting on its own requests after {secs}. Some content may be missing."
         ))
         } else {
             Some(format!(

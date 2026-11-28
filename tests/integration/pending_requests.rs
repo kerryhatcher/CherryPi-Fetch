@@ -12,14 +12,23 @@ pub async fn page_requests_hold_settling_until_finished() {
             std::thread::sleep(Duration::from_secs(3));
             Reply::text("finished POST")
         }
+        "/stream" => {
+            let mut reply = Reply::text("stream finished");
+            reply.body_delay = Duration::from_secs(3);
+            reply
+        }
         "/hang" => {
             std::thread::sleep(Duration::from_secs(8));
             Reply::text("too late")
         }
         "/immediate" => Reply::html("<html><head><script>fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.body.textContent=t});</script></head><body>placeholder</body></html>"),
-        "/abort" => Reply::html("<html><head></head><body>aborted<script>setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.abort();fetch('http://127.0.0.1:1/fail', {method:'POST'}).catch(function(){});},400);</script></body></html>"),
+        "/abort" => Reply::html("<html><body><script>setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.abort();document.body.append('xhr aborted ');fetch('http://127.0.0.1:1/fail', {method:'POST'}).catch(function(){document.body.append('fetch rejected')});},400);</script></body></html>"),
+        "/stream-page" => Reply::html("<html><body>placeholder<script>window.addEventListener('load',function(){setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.text()}).then(function(t){document.body.textContent=t})},400)});</script></body></html>"),
+        "/frame-page" => Reply::html("<html><body>parent<iframe src='/frame'></iframe></body></html>"),
+        "/frame" => Reply::html("<html><body>frame<script>window.addEventListener('load',function(){setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){parent.document.body.append(t)})},400)});</script></body></html>"),
+        "/reopen" => Reply::html("<html><body>placeholder<script>window.addEventListener('load',function(){setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.open('GET','/unused');document.body.textContent='reopened'},400)});</script></body></html>"),
         "/waiting" => Reply::html("<html><head></head><body>waiting<script>setTimeout(function(){fetch('/hang',{method:'POST'});},400);</script></body></html>"),
-        _ => Reply::html("<html><head></head><body><span id='result'>placeholder</span><script>setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.getElementById('result').textContent=t});},400);</script></body></html>"),
+        _ => Reply::html("<html><head></head><body><span id='result'>placeholder</span><script>window.addEventListener('load',function(){setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.getElementById('result').textContent=t});},400)});</script></body></html>"),
     }
     });
     mark_public(&[("127.0.0.1", server.port)]);
@@ -57,5 +66,25 @@ pub async fn page_requests_hold_settling_until_finished() {
     )
     .await
     .unwrap();
+    assert!(
+        page.text.contains("xhr aborted") && page.text.contains("fetch rejected"),
+        "{page:?}"
+    );
     assert!(page.incomplete.is_none(), "{page:?}");
+    for (path, marker) in [
+        ("stream-page", "stream finished"),
+        ("frame-page", "finished POST"),
+        ("reopen", "reopened"),
+    ] {
+        let page = render_page(
+            format!("{base}/{path}").parse().unwrap(),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        assert!(
+            page.text.contains(marker) && page.incomplete.is_none(),
+            "{path}: {page:?}"
+        );
+    }
 }
