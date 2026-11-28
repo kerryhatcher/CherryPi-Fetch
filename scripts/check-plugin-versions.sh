@@ -44,24 +44,41 @@ cargo_version = sys.argv[2]
 
 # SemVer 2.0.0's grammar. Build metadata is matched so that it can be
 # rejected when malformed, but it takes no part in precedence.
+#
+# Digits are written [0-9], not \d, because \d also matches non-ASCII digits
+# such as U+0662 (Arabic-Indic two). The pattern is anchored with
+# re.fullmatch() instead of ^...$ because $ also matches just before a
+# trailing newline, which would let "0.2.0\n" through.
 SEMVER = re.compile(
-    r"^(?P<major>0|[1-9]\d*)"
-    r"\.(?P<minor>0|[1-9]\d*)"
-    r"\.(?P<patch>0|[1-9]\d*)"
+    r"(?P<major>0|[1-9][0-9]*)"
+    r"\.(?P<minor>0|[1-9][0-9]*)"
+    r"\.(?P<patch>0|[1-9][0-9]*)"
     r"(?:-(?P<prerelease>"
-    r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
-    r"(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*"
+    r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*"
     r"))?"
-    r"(?:\+(?:[0-9A-Za-z-]+)(?:\.[0-9A-Za-z-]+)*)?$"
+    r"(?:\+(?:[0-9A-Za-z-]+)(?:\.[0-9A-Za-z-]+)*)?"
 )
+
+
+def numeric_key(identifier: str):
+    """Order a numeric identifier by value without int().
+
+    Valid numeric identifiers never have a leading zero, so comparing
+    (length, digits) is the same as comparing by value. It also works for
+    identifiers too long for int() under sys.int_max_str_digits.
+    """
+    return (len(identifier), identifier)
 
 
 def parse(version: str):
     """Split a version into (core, prerelease identifiers)."""
-    match = SEMVER.match(version)
+    match = SEMVER.fullmatch(version)
     if not match:
         sys.exit(f"error: {version!r} is not a SemVer 2.0.0 version")
-    core = (int(match["major"]), int(match["minor"]), int(match["patch"]))
+    core = tuple(
+        numeric_key(part) for part in (match["major"], match["minor"], match["patch"])
+    )
     prerelease = match["prerelease"]
     return core, prerelease.split(".") if prerelease else None
 
@@ -72,12 +89,14 @@ def precedence(version: str):
     if prerelease is None:
         # Rank above every prerelease of the same core version. The leading
         # tag keeps this tuple comparable with the identifier tuples below.
-        return (core, ((2, 0, ""),))
+        return (core, ((2, 0, "", ""),))
     identifiers = tuple(
         # Numeric identifiers rank below alphanumeric ones, which compare in
         # ASCII order. A leading zero would compare numerically, but the
         # grammar only allows it inside an alphanumeric identifier.
-        (0, int(identifier), "") if identifier.isdigit() else (1, 0, identifier)
+        (0, *numeric_key(identifier), "")
+        if identifier.isdigit()
+        else (1, 0, "", identifier)
         for identifier in prerelease
     )
     return (core, identifiers)

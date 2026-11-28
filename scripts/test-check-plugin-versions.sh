@@ -182,6 +182,37 @@ expect fail "leading zero in a Cargo version is rejected" 0.02.0 0.2.0
 expect fail "leading zero in a numeric identifier is rejected" 0.2.0-rc.01 0.2.0
 expect fail "malformed manifest version is rejected" 0.2.0 "0.2.0-"
 
+# --- Non-ASCII digits and trailing newlines must not parse ------------------
+# \d in the old regex matched non-ASCII digits like U+0662, and $ matched
+# just before a trailing newline. Both must be rejected.
+expect fail "non-ASCII digits in a Cargo version are rejected" '1٢.2.3' 0.2.0
+expect fail "non-ASCII digits in a manifest core are rejected" 0.2.0 '1٢.2.3'
+expect fail "non-ASCII digits in a prerelease are rejected" 0.2.0 '0.2.0-rc.1٢'
+expect fail "trailing newline in a manifest version is rejected" 0.2.0 '0.2.0\n'
+
+# --- Empty build and prerelease identifiers ---------------------------------
+expect fail "empty build metadata is rejected" 0.2.0 '0.2.0+'
+expect fail "an empty build identifier is rejected" 0.2.0 '0.2.0+a..b'
+expect fail "an empty prerelease identifier is rejected" 0.2.0 '0.2.0-a..b'
+
+# --- Manifests differing only in build metadata still disagree --------------
+expect fail "manifests differing only in build metadata disagree" 0.2.0 0.2.0 \
+  "plugins/pi/package.json=0.2.0+build.1"
+
+# --- Arbitrarily long numeric identifiers (no int() conversion) -------------
+# Numeric identifiers compare by (length, digits) so that identifiers longer
+# than sys.int_max_str_digits (4300 digits) cannot crash the comparison.
+huge4301="$(printf '1%.0s' $(seq 1 4301))"
+huge4302="${huge4301}1"
+expect pass "4301-digit patch outranks 0" 0.2.0 "0.2.$huge4301"
+expect fail "0 patch is below a 4301-digit patch" "0.2.$huge4301" 0.2.0
+expect pass "equal 4301-digit numeric identifiers" \
+  "0.2.0-rc.$huge4301" "0.2.0-rc.$huge4301"
+expect pass "4302-digit identifier outranks 4301-digit" \
+  "0.2.0-rc.$huge4301" "0.2.0-rc.$huge4302"
+expect fail "4301-digit identifier is below 4302-digit" \
+  "0.2.0-rc.$huge4302" "0.2.0-rc.$huge4301"
+
 # Missing manifest file.
 boundary="$(mktemp -d "$work/case-XXXXXX")"
 make_tree "$boundary/root" 0.2.0 0.2.0
