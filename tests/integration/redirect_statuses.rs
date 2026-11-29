@@ -25,12 +25,14 @@ pub async fn only_the_five_redirect_statuses_are_followed() {
             status: "304 Not Modified",
             headers: Vec::new(),
             body: Vec::new(),
+            body_delay: Default::default(),
         },
         // A 300 names a Location but is not a redirect status, so it is final.
         "/m300" => Reply {
             status: "300 Multiple Choices",
             headers: vec![("Location".into(), "/elsewhere".into())],
             body: b"choices".to_vec(),
+            body_delay: Default::default(),
         },
         "/elsewhere" => Reply::text("FOLLOWED"),
         _ => Reply::not_found(),
