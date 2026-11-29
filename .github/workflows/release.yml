@@ -136,14 +136,21 @@ jobs:
       - name: Clippy
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo clippy --all-targets --locked -- -D warnings
+      # Cargo 1.100 places test executables under
+      # target/<target>/release/build/<pkg>/<hash>/out/, not only under
+      # target/<target>/release/deps/, so compile first and then copy the Mesa
+      # DLLs next to every .exe that exists.
+      - name: Compile test executables (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --release --no-run --locked --target ${{ matrix.target }}
       - name: Stage Mesa software OpenGL DLLs
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path "target/${{ matrix.target }}/release/deps" | Out-Null
-          Copy-Item "$env:MESA_X64_DIR\*.dll" "target/${{ matrix.target }}/release/"
-          Copy-Item "$env:MESA_X64_DIR\*.dll" "target/${{ matrix.target }}/release/deps/"
+          Get-ChildItem -Path "target/${{ matrix.target }}/release" -Recurse -Filter '*.exe' |
+            Select-Object -ExpandProperty DirectoryName -Unique |
+            ForEach-Object { Copy-Item "$env:MESA_X64_DIR\*.dll" -Destination $_ -Force }
       - name: Test (release)
         run: cargo test --release --locked --target ${{ matrix.target }}
       - name: Publish dry run
