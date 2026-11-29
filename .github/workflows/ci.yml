@@ -77,10 +77,10 @@ jobs:
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
   linux:
-    name: Linux (ubuntu-24.04)
+    name: Linux (ubuntu-22.04)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
       # Mesa's software rasterizer, so the headless Servo render tests run.
@@ -91,7 +91,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          shared-key: linux
+          shared-key: linux-ubuntu-22.04
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Clippy
@@ -104,6 +104,40 @@ jobs:
         run: cargo build --no-default-features --locked
       - name: Publish dry run
         run: cargo publish --dry-run --locked
+
+  linux-arm64:
+    name: Linux ARM64 (ubuntu-22.04-arm)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 90
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          shared-key: linux-ubuntu-22.04-arm64
+      - name: Build and test
+        run: cargo test --locked
+
+  windows:
+    name: Windows (windows-2022)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          shared-key: windows
+      - name: Build and test
+        run: cargo test --locked
 
   macos:
     name: macOS (macos-15)
@@ -171,7 +205,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, linux, macos, validate]
+    needs: [changes, linux, linux-arm64, macos, windows, validate]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -180,16 +214,18 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RUST: ${{ needs.changes.outputs.rust }}
           LINUX: ${{ needs.linux.result }}
+          LINUX_ARM64: ${{ needs.linux-arm64.result }}
+          WINDOWS: ${{ needs.windows.result }}
           MACOS: ${{ needs.macos.result }}
           VALIDATE: ${{ needs.validate.result }}
         run: |
-          echo "changes: $CHANGES  rust: $RUST  linux: $LINUX  macos: $MACOS  validate: $VALIDATE"
+          echo "changes: $CHANGES  rust: $RUST  linux: $LINUX  linux-arm64: $LINUX_ARM64  macos: $MACOS  windows: $WINDOWS  validate: $VALIDATE"
           if [ "$CHANGES" != "success" ] || [ "$VALIDATE" != "success" ]; then
             echo "::error::changes or validate did not succeed"
             exit 1
           fi
-          if [ "$RUST" = "true" ] && { [ "$LINUX" != "success" ] || [ "$MACOS" != "success" ]; }; then
-            echo "::error::Rust jobs must both succeed (linux=$LINUX macos=$MACOS)"
+          if [ "$RUST" = "true" ] && { [ "$LINUX" != "success" ] || [ "$LINUX_ARM64" != "success" ] || [ "$MACOS" != "success" ] || [ "$WINDOWS" != "success" ]; }; then
+            echo "::error::Rust jobs must all succeed (linux=$LINUX linux-arm64=$LINUX_ARM64 macos=$MACOS windows=$WINDOWS)"
             exit 1
           fi
           echo "All required jobs passed."

@@ -111,19 +111,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Servo needs glibc-linked libraries; 22.04 lowers the glibc floor
+          # to 2.35 where a musl build cannot use those libraries.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-24.04
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
             os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
     env:
-      CARGO_PROFILE_RELEASE_STRIP: symbols
+      # Avoid relying on symbol stripping for MSVC release builds.
+      CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.os == 'windows-2022' && 'none' || 'symbols' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.os }}-${{ matrix.target }}
       # The plan's `verify` checks that need a build (clippy and the publish
       # dry run) run here, on one target, so `verify` stays a build-free gate.
       - name: Clippy
@@ -135,7 +142,22 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo publish --dry-run --locked
       - name: Build (release)
+        if: runner.os != 'Windows'
         run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build and locate ANGLE DLLs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --target ${{ matrix.target }} --message-format=json > cargo-build.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $angle = Get-Content cargo-build.jsonl | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -match '(^|#)mozangle@0\.7\.1$' }
+          if (@($angle).Count -ne 1) { throw 'Could not uniquely locate the mozangle build output' }
+          foreach ($dll in @('libEGL.dll', 'libGLESv2.dll')) {
+            if (-not (Test-Path (Join-Path $angle.out_dir $dll))) { throw "Missing ANGLE DLL: $dll" }
+          }
+          "ANGLE_OUT_DIR=$($angle.out_dir)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install cargo-about
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -143,9 +165,14 @@ jobs:
       - name: Generate third-party license notices
         # The accepted list in about.toml stops the release when a dependency
         # uses a license that has not been reviewed; --fail also fails on
-        # license expressions that cannot be read.
-        run: cargo about generate --locked --fail --config about.toml about-template.hbs -o THIRD_PARTY_LICENSES
-      - name: Package
+        # license expressions that cannot be read. --target (cargo-about
+        # 0.9.3 and later) overrides the targets in about.toml, so each job
+        # lists only the crates its own binary ships; about.toml still carries
+        # all four published targets as the default for a local run.
+        run: cargo about generate --locked --fail --config about.toml --target ${{ matrix.target }} about-template.hbs -o THIRD_PARTY_LICENSES
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           TARGET: ${{ matrix.target }}
@@ -163,7 +190,9 @@ jobs:
             (cd dist && shasum -a 256 "${archive}" > "${archive}.sha256")
           fi
           ls -l dist
-      - name: Smoke-test the packaged binary
+      - name: Smoke-test the packaged binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           TARGET: ${{ matrix.target }}
@@ -173,6 +202,85 @@ jobs:
           tar -xzf "dist/cherrypi-fetch-${VERSION}-${TARGET}.tar.gz" -C smoke
           test -s smoke/THIRD_PARTY_LICENSES
           ./smoke/cherrypi-fetch --version
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist, staging | Out-Null
+          Copy-Item "target/$env:TARGET/release/cherrypi-fetch.exe" staging/
+          Copy-Item "$env:ANGLE_OUT_DIR/libEGL.dll", "$env:ANGLE_OUT_DIR/libGLESv2.dll" staging/
+          Copy-Item LICENSE, README.md, THIRD_PARTY_LICENSES staging/
+          $archive = "cherrypi-fetch-$env:VERSION-$env:TARGET.zip"
+          Compress-Archive -Path staging/* -DestinationPath "dist/$archive"
+          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$PWD/dist/$archive.sha256", "$hash  $archive`n")
+      - name: Smoke-test the packaged binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive "dist/cherrypi-fetch-$env:VERSION-$env:TARGET.zip" -DestinationPath smoke
+          if ((Get-Item smoke/THIRD_PARTY_LICENSES).Length -eq 0) { throw 'Empty license notices' }
+          # The ZIP must carry the ANGLE DLLs beside the binary: without
+          # libEGL.dll and libGLESv2.dll Servo cannot initialize its renderer.
+          foreach ($dll in @('smoke/libEGL.dll', 'smoke/libGLESv2.dll')) {
+            if (-not (Test-Path $dll)) { throw "Missing DLL in release ZIP: $dll" }
+          }
+          & ./smoke/cherrypi-fetch.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Then a real render against a loopback HTTP server: this proves
+          # Servo and ANGLE initialize from the extracted ZIP alone, with no
+          # build-tree DLLs on PATH.
+          # A Python 3 http.server on 127.0.0.1:0; it reports its port on
+          # stdout. Written line by line: a here-string's closing marker
+          # cannot be indented, which YAML block scalars would require.
+          $serverLines = @(
+            'from http.server import BaseHTTPRequestHandler, HTTPServer'
+            ''
+            'class Handler(BaseHTTPRequestHandler):'
+            '    def do_GET(self):'
+            "        body = b'<html><body><p>servo-angle-smoke-ok</p></body></html>'"
+            '        self.send_response(200)'
+            "        self.send_header('Content-Type', 'text/html')"
+            '        self.send_header("Content-Length", str(len(body)))'
+            '        self.end_headers()'
+            '        self.wfile.write(body)'
+            ''
+            '    def log_message(self, *args):'
+            '        pass'
+            ''
+            "server = HTTPServer(('127.0.0.1', 0), Handler)"
+            'print(server.server_port, flush=True)'
+            'server.serve_forever()'
+          )
+          $serverLines | Set-Content -Path smoke-server.py -Encoding ascii
+          $server = Start-Process -FilePath python -ArgumentList 'smoke-server.py' `
+            -PassThru -NoNewWindow -RedirectStandardOutput server-port.txt -RedirectStandardError server-err.txt
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 200
+              $raw = if (Test-Path server-port.txt) { Get-Content server-port.txt -Raw } else { $null }
+              $portText = if ($raw) { $raw.Trim() } else { '' }
+            } until ($portText -match '^\d+$' -or (Get-Date) -gt $deadline)
+            if ($portText -notmatch '^\d+$') { throw 'Loopback HTTP server did not report its port in time' }
+            $port = $portText
+            $output = & ./smoke/cherrypi-fetch.exe --allow-private "http://127.0.0.1:${port}/"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (($output -join "`n") -notmatch 'servo-angle-smoke-ok') {
+              throw 'Windows render smoke test failed: expected body text missing from the render output'
+            }
+            Write-Host "Windows render smoke test passed (port $portText)"
+          } finally {
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cherrypi-fetch-${{ matrix.target }}

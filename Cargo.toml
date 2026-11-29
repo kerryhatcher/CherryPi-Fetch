@@ -62,6 +62,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"], optio
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"], optional = true }
 schemars = { version = "1", optional = true }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+servo = { version = "=0.8.0", features = ["no-wgl"] }
+
 # Let `cargo binstall` fetch the prebuilt archive from the GitHub release
 # instead of building Servo. The archive root holds the binary, LICENSE, README
 # and THIRD_PARTY_LICENSES; release.yml creates it with this exact name.
@@ -69,6 +72,19 @@ schemars = { version = "1", optional = true }
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }.tar.gz"
 pkg-fmt = "tgz"
 bin-dir = "{ bin }{ binary-ext }"
+
+# The Windows override disables cargo-binstall's prebuilt strategies and its
+# compile fallback (crate-meta-data fetches this crate's GitHub release archive,
+# quick-install fetches a third-party prebuilt archive, compile runs
+# `cargo install`): the binary alone is not enough on Windows, because Servo's
+# ANGLE renderer needs libEGL.dll and libGLESv2.dll sitting next to
+# cherrypi-fetch.exe. cargo-binstall installs only the binary from an archive,
+# so a prebuilt install would not start, and its compile fallback (`cargo
+# install`) also omits libEGL.dll and libGLESv2.dll. Those DLLs ship only in the
+# full release ZIP from GitHub Releases (release.yml packages them), so Windows
+# users who want a working binary should download the ZIP.
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+disabled-strategies = ["crate-meta-data", "quick-install", "compile"]
 
 # Only this crate's own tests turn the address-check bypass on: the dev-dependency
 # enables the __test-hooks feature for `cargo test`, and downstream users never see it.

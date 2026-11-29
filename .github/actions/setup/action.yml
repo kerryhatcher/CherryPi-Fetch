@@ -6,7 +6,7 @@ inputs:
     description: Cache key shared by jobs that build the same artifacts.
     required: true
   install-dependencies:
-    description: Install the Linux system packages Servo needs.
+    description: Install the system dependencies Servo needs.
     required: false
     default: "true"
   cache:
@@ -33,6 +33,22 @@ runs:
           build-essential cmake pkg-config clang libclang-dev \
           libfontconfig1-dev libegl1-mesa-dev libegl1 libgl1-mesa-dri \
           fonts-dejavu-core
+
+    - name: Check Windows build tools
+      if: runner.os == 'Windows' && inputs.install-dependencies == 'true'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        foreach ($tool in @('cmake', 'ninja', 'clang')) {
+          if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+            throw "Required build tool $tool is missing from PATH"
+          }
+        }
+        $llvmBin = Join-Path ${env:ProgramFiles} 'LLVM\bin'
+        if (-not (Test-Path (Join-Path $llvmBin 'libclang.dll'))) {
+          throw "libclang.dll not found in $llvmBin"
+        }
+        "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
     - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
