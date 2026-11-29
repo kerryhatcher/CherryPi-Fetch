@@ -501,10 +501,12 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
         } catch (_) {}\
     }\
     count(window, 0);\
-    var body = document.body;\
-    var title = document.title;\
+    var body = null, title = '';\
+    try { body = document.body; } catch (_) {}\
+    try { title = document.title; } catch (_) {}\
     if (!body) { return {title: title, text: '', error_page: '', pending_requests: String(pending), completed_requests: String(completed)}; }\
-    var text = body.innerText;\
+    var text;\
+    try { text = body.innerText; } catch (_) {}\
     if (typeof text !== 'string') {\
         try {\
             var copy = Node.prototype.cloneNode.call(body, true);\
@@ -529,6 +531,14 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
     return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
 })()";
 
+/// Output representation of the rendered page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Markdown,
+}
+
 /// A rendered page: its title and the visible text, one line per block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedPage {
@@ -540,6 +550,7 @@ pub struct RenderedPage {
 }
 
 struct Job {
+    format: OutputFormat,
     url: url::Url,
     timeout: Duration,
     /// Runtime for the HTTP requests made on the page's behalf.
@@ -584,6 +595,15 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 /// Must be called from within a Tokio runtime, which also carries the HTTP
 /// requests the page's scripts make.
 pub async fn render_page(url: url::Url, timeout: Duration) -> Result<RenderedPage, RenderError> {
+    render_page_with_format(url, timeout, OutputFormat::Text).await
+}
+
+/// Render a page as visible text or Markdown.
+pub async fn render_page_with_format(
+    url: url::Url,
+    timeout: Duration,
+    format: OutputFormat,
+) -> Result<RenderedPage, RenderError> {
     if timeout.is_zero() || timeout > MAX_TIMEOUT {
         return Err(RenderError::InvalidTimeout);
     }
@@ -612,6 +632,7 @@ pub async fn render_page(url: url::Url, timeout: Duration) -> Result<RenderedPag
     let (started, start) = tokio::sync::oneshot::channel();
     let (reply, result) = tokio::sync::oneshot::channel();
     jobs.send(Job {
+        format,
         url,
         timeout: remaining,
         runtime: tokio::runtime::Handle::current(),
@@ -1465,7 +1486,12 @@ fn render_one(
                 snapshot.borrow_mut().pending = true;
                 let generation = snapshot.borrow().generation;
                 let shared = snapshot.clone();
-                webview.evaluate_javascript(SNAPSHOT_SCRIPT, move |result| {
+                let script = if job.format == OutputFormat::Markdown {
+                    SNAPSHOT_SCRIPT.replace("return {title: title, text: text, error_page:", &format!("    if (!error) {{ try {{ var markdown = ({}) (body); if (typeof markdown === 'string') text = markdown; }} catch (_) {{}} }} return {{title: title, text: text, error_page:", include_str!("markdown.js")))
+                } else {
+                    SNAPSHOT_SCRIPT.to_string()
+                };
+                webview.evaluate_javascript(&script, move |result| {
                     let mut snap = shared.borrow_mut();
                     if snap.generation != generation {
                         return;
@@ -1570,7 +1596,11 @@ fn render_one(
                 format!("page did not finish loading within {secs}")
             });
         }
-        let text = normalize_text(&sanitize_control(&snap.text));
+        let text = if job.format == OutputFormat::Markdown {
+            normalize_markdown(&sanitize_control(&snap.text.replace("\r\n", "\n")))
+        } else {
+            normalize_text(&sanitize_control(&snap.text))
+        };
         let incomplete = if settled {
             None
         } else if text.is_empty() {
@@ -1678,7 +1708,72 @@ fn cancel_pending(proxy: &mut Proxy, delegate: &PageDelegate) {
     CLEANUP_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Collapse whitespace within each line and drop empty lines.
+/// Limit blank lines outside fenced code while preserving fenced content.
+fn normalize_markdown(text: &str) -> String {
+    let mut result = Vec::new();
+    let mut fence: Option<(String, usize)> = None;
+    let mut blanks = 0;
+    for line in text.lines() {
+        if let Some((prefix, count)) = &fence {
+            if let Some(rest) = line.strip_prefix(prefix.as_str()) {
+                let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+                if ticks >= *count && rest[ticks..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            result.push(line.to_string());
+            continue;
+        }
+        let prefix_len = line
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'>' | b'\t'))
+            .count();
+        let mut rest = &line[prefix_len..];
+        let mut prefix = line[..prefix_len].to_string();
+        // A fence can start on the same line as a list marker; its closing
+        // fence uses the marker's width as indentation.
+        let marker_len =
+            if rest.starts_with("- ") || rest.starts_with("+ ") || rest.starts_with("* ") {
+                2
+            } else {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                if digits > 0
+                    && (rest[digits..].starts_with(". ") || rest[digits..].starts_with(") "))
+                {
+                    digits + 2
+                } else {
+                    0
+                }
+            };
+        if marker_len > 0 {
+            prefix.push_str(&" ".repeat(marker_len));
+            rest = &rest[marker_len..];
+        }
+        let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+        if ticks >= 3 && !rest[ticks..].contains('`') {
+            fence = Some((prefix, ticks));
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            blanks += 1;
+            if blanks > 2 {
+                continue;
+            }
+        } else {
+            blanks = 0;
+        }
+        result.push(line.to_string());
+    }
+    // Remove surrounding empty lines without trimming code content.
+    while result.first().is_some_and(|line| line.is_empty()) {
+        result.remove(0);
+    }
+    while fence.is_none() && result.last().is_some_and(|line| line.is_empty()) {
+        result.pop();
+    }
+    result.join("\n")
+}
+
 fn normalize_text(text: &str) -> String {
     text.lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -1851,6 +1946,20 @@ mod tests {
         let _ = stream.write_all(resp.as_bytes());
     }
 
+    #[test]
+    fn markdown_fences_preserve_content_and_match_prefix_and_length() {
+        let input = "\n> ````lang\n> first  \n> ```\n> \n> last  \n> ````\n\n    ```\n    x  \n    \n    y\n    ```\n";
+        assert_eq!(normalize_markdown(input), input.trim_matches('\n'));
+    }
+
+    #[test]
+    fn markdown_inline_backticks_do_not_open_a_fence() {
+        assert_eq!(
+            normalize_markdown("```a `` b```  \n\n\n\nnext  \n"),
+            "```a `` b```\n\n\nnext"
+        );
+    }
+
     // Servo can be started only once per process, so all render scenarios run
     // in one test.
     #[tokio::test(flavor = "multi_thread")]
@@ -1910,6 +2019,123 @@ mod tests {
             !page.text.contains("hidden-dropdown-marker"),
             "hidden text leaked: {:?}",
             page.text
+        );
+
+        let markdown = render_page_with_format(
+            serve("<html><head><base href='https://example.com/base/'></head><body><main><h1>Heading</h1><p>Some <strong>bold</strong> <em>italic</em> <del>gone</del> <code>a`b</code></p><p>one<strong> two </strong>three</p><p>see <a href='../page'> here </a> now</p><p># hash *star* &lt;tag&gt; a_b</p><a href='../page'>link</a><a href='javascript:alert(1)'>unsafe</a><img alt='photo' src='https://user:pass@example.com/a'><ul><li>outer<ul><li>inner</li></ul></li></ul><blockquote>quote</blockquote><table><tr><th>A</th><th>B</th></tr><tr><td>x|y</td><td>z</td></tr></table><pre><code class='language-rust'>  a\n```\n</code></pre><div style='display:none'>secret</div><script>var hiddenScript = 1</script></main></body></html>"),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect("markdown render");
+        for expected in [
+            "# Heading",
+            "**bold**",
+            "*italic*",
+            "~~gone~~",
+            "one **two** three",
+            "see [here](https://example.com/page) now",
+            r"\# hash \*star\* \<tag\> a\_b",
+            "``a`b``",
+            "[link](https://example.com/page)",
+            "![photo](https://example.com/a)",
+            "- outer",
+            "  - inner",
+            "> quote",
+            "x\\|y",
+            "````rust",
+            "  a",
+        ] {
+            assert!(
+                markdown.text.contains(expected),
+                "missing {expected:?}: {:?}",
+                markdown.text
+            );
+        }
+        for unwanted in ["javascript:", "user:pass", "secret", "hiddenScript"] {
+            assert!(
+                !markdown.text.contains(unwanted),
+                "unexpected {unwanted}: {:?}",
+                markdown.text
+            );
+        }
+
+        let edge = render_page_with_format(
+            serve(r#"<body><ol start="9"><li><p>first</p><p>continued</p><ul><li>nested<ol><li>deep</li></ol></li></ul></li><li>ten<pre><code>a
+
+b
+```
+c</code></pre></li></ol><blockquote><pre>q
+
+r
+```
+s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility:visible">shown</span></div><pre>one<span style="display:none">secret</span><span hidden>secret</span><span style="visibility:hidden">secret<span style="visibility:visible">visible</span></span>two</pre><pre style="visibility:hidden">secret<span style="visibility:visible">  raw
+  space</span></pre><table style="visibility:hidden"><tbody><tr><td><span style="visibility:visible">visible cell</span></td></tr></tbody></table><code>a  b</code><a href="https://user:pass@example.com/a">a [b] \ c</a><img alt="a [b] \ c" src="https://example.com/i"><img alt="bad" src="data:image/png;base64,abc"><table><tbody style="display:none"><tr><td>hiddenrow</td></tr></tbody><tbody><tr><td>shownrow</td></tr></tbody></table><p>hard<br>break</p><ol start="0"><li>zero</li><li>one</li></ol><div id="hostile">bad<span>later-sibling</span></div><script>Object.defineProperty(document.querySelector('#hostile').firstChild, 'nodeValue', {get: function () { throw Error('hostile'); }});</script></body>"#),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect("edge render");
+        for expected in [
+            "9. first\n\n\n   continued",
+            "   - nested",
+            "     1. deep",
+            "10. ten",
+            "    ````\n    a\n    \n    b\n    ```\n    c\n    ````",
+            "> ````\n> q\n> \n> r\n> ```\n> s\n> ````",
+            "shown",
+            "onevisibletwo",
+            "```\n  raw\n  space\n```",
+            "| visible cell |\n| --- |",
+            "`a  b`",
+            r"[a \[b\] \\ c](https://example.com/a)",
+            r"![a \[b\] \\ c](https://example.com/i)",
+            "shownrow",
+            // <br> keeps an explicit hard break: backslash plus newline, so
+            // trimming trailing whitespace cannot turn it into a soft wrap.
+            "hard\\\nbreak",
+            // <ol start="0"> numbers from zero; a missing or bad start is one.
+            "0. zero\n1. one",
+            "later-sibling",
+        ] {
+            assert!(
+                edge.text.contains(expected),
+                "missing {expected:?}: {:?}",
+                edge.text
+            );
+        }
+        for unwanted in ["hiddenrow", "secret", "data:image", "user:pass", "badspan"] {
+            assert!(
+                !edge.text.contains(unwanted),
+                "unexpected {unwanted:?}: {:?}",
+                edge.text
+            );
+        }
+        for body in [
+            "<body hidden>secret</body>",
+            "<body style='display:none'>secret</body>",
+        ] {
+            let hidden = render_page_with_format(
+                serve(body),
+                Duration::from_secs(60),
+                OutputFormat::Markdown,
+            )
+            .await
+            .expect("hidden body");
+            assert!(hidden.text.is_empty(), "{:?}", hidden.text);
+        }
+        let fallback = render_page_with_format(
+            serve("<body>plain fallback<script>Object.defineProperty(document.body, 'childNodes', {get: function () { throw Error('hostile'); }});</script></body>"),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect("fallback render");
+        assert!(
+            fallback.text.contains("plain fallback"),
+            "{:?}",
+            fallback.text
+        );
+        let error = render_page_with_format(
+            serve("<title>Error loading page</title><p>Could not load the requested page: specific reason</p>"),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect_err("error page must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("Could not load the requested page: specific reason"),
+            "{error}"
         );
 
         let started = Instant::now();

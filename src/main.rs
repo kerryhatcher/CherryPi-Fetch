@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use cherrypi_fetch::{
     RenderedPage, RendererConfig, DEFAULT_USER_AGENT, MAX_TIMEOUT, RENDER_TIMEOUT,
 };
-use clap::Parser;
 #[cfg(feature = "mcp")]
 use clap::Subcommand;
+use clap::{Parser, ValueEnum};
 use serde::Serialize;
 
 #[cfg(feature = "mcp")]
@@ -49,6 +49,10 @@ struct Args {
     #[arg(long, default_value = DEFAULT_USER_AGENT)]
     user_agent: String,
 
+    /// Output format
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
+
     /// Print one JSON object per URL (JSON Lines) instead of text
     #[arg(long)]
     json: bool,
@@ -61,6 +65,22 @@ struct Args {
     /// Keep at most this many characters of each page's text
     #[arg(long)]
     max_chars: Option<usize>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Text,
+    #[value(alias = "md")]
+    Markdown,
+}
+
+impl From<Format> for cherrypi_fetch::OutputFormat {
+    fn from(format: Format) -> Self {
+        match format {
+            Format::Text => Self::Text,
+            Format::Markdown => Self::Markdown,
+        }
+    }
 }
 
 #[cfg(feature = "mcp")]
@@ -155,9 +175,10 @@ async fn main() -> ExitCode {
         let (result, display) = match parse_url(raw) {
             Ok(url) => {
                 let display = url.to_string();
-                let result = cherrypi_fetch::render_page(url, timeout)
-                    .await
-                    .map_err(|e| e.to_string());
+                let result =
+                    cherrypi_fetch::render_page_with_format(url, timeout, args.format.into())
+                        .await
+                        .map_err(|e| e.to_string());
                 (result, display)
             }
             Err(e) => (Err(e), redact_url(raw)),

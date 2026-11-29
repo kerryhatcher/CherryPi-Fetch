@@ -262,3 +262,9 @@ a dev-dependency, so it is not on for downstream users. Do not enable it in a
 published build.
 
 Servo load failures are detected by matching the top-level DOM against Servo’s error-page templates. A page that imitates one is reported as a failed load.
+
+### Markdown output
+
+Use `cherrypi-fetch --format markdown URL` (or `--format md`) to preserve page structure as Markdown. `--json` places the Markdown in the existing `text` field. The MCP and Pi `fetch_page` tools accept `format: "markdown"`; the default is `"text"`.
+
+Library users can call `cherrypi_fetch::render_page_with_format(url, timeout, cherrypi_fetch::OutputFormat::Markdown).await`. The returned `RenderedPage.text` contains Markdown; `render_page` continues to return plain text.

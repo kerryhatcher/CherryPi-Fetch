@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+// Check src/markdown.js against a tiny mock DOM, without Servo.
+//
+// The renderer is a self-contained function expression, so the file can be
+// loaded here as-is. The mock covers only what the renderer touches: element
+// and text nodes, attributes, computed display/visibility, child lists and
+// the two selectors it quotes (pre > code, table > tr).
+//
+// Usage: node scripts/test-markdown.mjs
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import assert from 'node:assert/strict';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const source = readFileSync(join(here, '..', 'src', 'markdown.js'), 'utf8');
+
+function parseStyle(value) {
+  const style = {};
+  for (const part of (value || '').split(';')) {
+    const at = part.indexOf(':');
+    if (at < 0) continue;
+    style[part.slice(0, at).trim()] = part.slice(at + 1).trim();
+  }
+  return style;
+}
+
+function text(value) {
+  return { nodeType: 3, nodeValue: value, parentElement: null, parentNode: null };
+}
+
+function el(tag, attrs = {}, kids = []) {
+  const node = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    _attrs: attrs,
+    _style: parseStyle(attrs.style),
+    childNodes: [],
+    parentElement: null,
+    parentNode: null,
+    getAttribute: (key) => (key in attrs ? attrs[key] : null),
+    hasAttribute: (key) => key in attrs,
+    get children() {
+      return this.childNodes.filter((child) => child.nodeType === 1);
+    },
+    querySelector: (selector) => node.querySelectorAll(selector)[0] || null,
+    querySelectorAll: (selector) => {
+      const match = /^([a-z0-9]+)(?:\s*>\s*([a-z0-9]+))?$/i.exec(selector.trim());
+      assert.ok(match, `mock DOM cannot handle selector ${selector}`);
+      const tag = match[1].toLowerCase();
+      const child = match[2] && match[2].toLowerCase();
+      const found = [];
+      const visit = (parent) => {
+        for (const candidate of parent.childNodes) {
+          if (candidate.nodeType !== 1) continue;
+          if (candidate.tagName.toLowerCase() === tag) {
+            if (!child) found.push(candidate);
+            else {
+              for (const descendant of candidate.childNodes) {
+                if (descendant.nodeType === 1 && descendant.tagName.toLowerCase() === child) {
+                  found.push(descendant);
+                }
+              }
+            }
+          }
+          visit(candidate);
+        }
+      };
+      visit(node);
+      return found;
+    },
+  };
+  for (const kid of kids) {
+    kid.parentElement = node.tagName.toLowerCase() === 'body' ? null : node;
+    kid.parentNode = node;
+    node.childNodes.push(kid);
+  }
+  return node;
+}
+
+const body = (...kids) => el('body', {}, kids);
+
+globalThis.document = { baseURI: 'https://example.com/dir/page' };
+globalThis.getComputedStyle = (node) => ({
+  display: node._style.display || 'block',
+  visibility: node._style.visibility || 'visible',
+});
+
+const renderMarkdown = new Function(`return ${source}`)();
+
+let failures = 0;
+function check(name, actual, expected) {
+  try {
+    assert.equal(actual, expected);
+    console.log(`ok   ${name}`);
+  } catch (_) {
+    failures += 1;
+    console.error(`FAIL ${name}\n  expected: ${JSON.stringify(expected)}\n  actual:   ${JSON.stringify(actual)}`);
+  }
+}
+function checkIncludes(name, actual, expected) {
+  try {
+    assert.ok(actual.includes(expected), `missing ${JSON.stringify(expected)}`);
+    console.log(`ok   ${name}`);
+  } catch (_) {
+    failures += 1;
+    console.error(`FAIL ${name}\n  missing:  ${JSON.stringify(expected)}\n  actual:   ${JSON.stringify(actual)}`);
+  }
+}
+
+// A <br> must stay a hard break even after trailing whitespace on the line is
+// trimmed, as normalize_markdown does before returning the page text.
+const hardBreak = renderMarkdown(body(el('p', {}, [text('first'), el('br'), text('second')])));
+check('br emits backslash + newline', hardBreak, '\n\nfirst\\\nsecond\n\n');
+const trimmed = hardBreak
+  .split('\n')
+  .map((line) => line.replace(/[ \t]+$/, ''))
+  .join('\n');
+checkIncludes('br survives trailing-whitespace trim', trimmed, 'first\\\nsecond');
+
+check(
+  'br in a blockquote keeps the break',
+  renderMarkdown(body(el('blockquote', {}, [text('a'), el('br'), text('b')]))),
+  '\n\n> a\\\n> b\n\n',
+);
+check(
+  'br in a list item keeps the break',
+  renderMarkdown(body(el('ul', {}, [el('li', {}, [text('a'), el('br'), text('b')])]))),
+  '\n- a\\\n  b\n\n',
+);
+check(
+  'br in a table cell becomes a space, not a stray backslash',
+  renderMarkdown(
+    body(el('table', {}, [el('tr', {}, [el('td', {}, [text('a'), el('br'), text('b')])])])),
+  ),
+  '\n\n| a b |\n| --- |\n\n',
+);
+check(
+  'trailing br in a table cell is dropped, not a stray backslash',
+  renderMarkdown(body(el('table', {}, [el('tr', {}, [el('td', {}, [text('a'), el('br')])])]))),
+  '\n\n| a |\n| --- |\n\n',
+);
+
+// Ordered lists take start="0" as zero; missing, negative or non-numeric
+// values keep the CommonMark default of one.
+const list = (...kids) => body(el('ol', {}, kids));
+const zero = renderMarkdown(
+  list(el('li', {}, [text('zero')]), el('li', {}, [text('one')]), el('li', {}, [text('two')])),
+);
+checkIncludes('ol without start numbers from 1', zero, '1. zero\n2. one\n3. two');
+
+const fromZero = renderMarkdown(
+  body(
+    el(
+      'ol',
+      { start: '0' },
+      [el('li', {}, [text('zero')]), el('li', {}, [text('one')])],
+    ),
+  ),
+);
+checkIncludes('ol start="0" numbers items from 0', fromZero, '0. zero\n1. one');
+
+for (const [start, label] of [
+  ['-2', 'a negative start'],
+  ['abc', 'a non-numeric start'],
+  ['', 'an empty start'],
+]) {
+  const rendered = renderMarkdown(
+    body(el('ol', { start }, [el('li', {}, [text('only')])])),
+  );
+  checkIncludes(`ol with ${label} numbers from 1`, rendered, '1. only');
+}
+
+if (failures > 0) {
+  console.error(`\n${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log('\nall markdown checks passed');
