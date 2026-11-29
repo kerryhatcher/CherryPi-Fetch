@@ -267,15 +267,17 @@ jobs:
             $deadline = (Get-Date).AddSeconds(30)
             do {
               Start-Sleep -Milliseconds 200
-              $portText = if (Test-Path server-port.txt) { (Get-Content server-port.txt -Raw).Trim() } else { '' }
+              $raw = if (Test-Path server-port.txt) { Get-Content server-port.txt -Raw } else { $null }
+              $portText = if ($raw) { $raw.Trim() } else { '' }
             } until ($portText -match '^\d+$' -or (Get-Date) -gt $deadline)
             if ($portText -notmatch '^\d+$') { throw 'Loopback HTTP server did not report its port in time' }
-            $output = & ./smoke/cherrypi-fetch.exe --allow-private "http://127.0.0.1:$port/"
+            $port = $portText
+            $output = & ./smoke/cherrypi-fetch.exe --allow-private "http://127.0.0.1:${port}/"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (($output -join "`n") -notmatch 'servo-angle-smoke-ok') {
               throw 'Windows render smoke test failed: expected body text missing from the render output'
             }
-            Write-Host "Windows render smoke test passed (port $port)"
+            Write-Host "Windows render smoke test passed (port $portText)"
           } finally {
             if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
           }
