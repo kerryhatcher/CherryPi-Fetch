@@ -24,21 +24,31 @@
         } catch (_) { return ''; }
     }
     function fence(s, min) { var runs = s.match(/`+/g) || []; return '`'.repeat(Math.max(min, 1 + runs.reduce(function (a, b) { return Math.max(a, b.length); }, 0))); }
+    // Plain concatenation of the rendered child pieces. Code text uses this
+    // so whitespace inside <pre>/<code> is never rewritten.
     function walk(n, fn) {
         var out = '', nodes = n.childNodes;
         for (var i = 0; i < nodes.length; i++) { try {
             var piece = fn(nodes[i]);
+            if (piece) out += piece;
+        } catch (_) {} }
+        return out;
+    }
+    function children(n, depth) {
+        var out = '', nodes = n.childNodes;
+        for (var i = 0; i < nodes.length; i++) { try {
+            var piece = render(nodes[i], depth);
             if (!piece) continue;
             // Inline elements move their boundary whitespace outside their
             // markers, which can sit next to a text node that already ends in
             // a space; collapse plain space runs across sibling boundaries
-            // (never across newlines, so block breaks are untouched).
+            // (never across newlines, so block breaks are untouched). Code
+            // text never renders through here, so <code> keeps its spacing.
             if (/[\t ]$/.test(out) && /^[\t ]/.test(piece)) out = out.replace(/[\t ]+$/, '');
             out += piece;
         } catch (_) {} }
         return out;
     }
-    function children(n, depth) { return walk(n, function (c) { return render(c, depth); }); }
     function codeText(n) {
         if (n.nodeType === 3) return visible(n.parentElement) ? (n.nodeValue || '') : '';
         if (n.nodeType !== 1 || !allowed(n)) return '';
