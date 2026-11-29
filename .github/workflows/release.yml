@@ -150,8 +150,11 @@ jobs:
       - name: Generate third-party license notices
         # The accepted list in about.toml stops the release when a dependency
         # uses a license that has not been reviewed; --fail also fails on
-        # license expressions that cannot be read.
-        run: cargo about generate --locked --fail --config about.toml about-template.hbs -o THIRD_PARTY_LICENSES
+        # license expressions that cannot be read. --target (cargo-about
+        # 0.9.3 and later) overrides the targets in about.toml, so each job
+        # lists only the crates its own binary ships; about.toml still carries
+        # all four published targets as the default for a local run.
+        run: cargo about generate --locked --fail --config about.toml --target ${{ matrix.target }} about-template.hbs -o THIRD_PARTY_LICENSES
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
