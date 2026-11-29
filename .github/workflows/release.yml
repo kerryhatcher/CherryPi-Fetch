@@ -111,12 +111,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Servo needs glibc-linked libraries; 22.04 lowers the glibc floor
+          # to 2.35 where a musl build cannot use those libraries.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-24.04
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
             os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
     env:
-      CARGO_PROFILE_RELEASE_STRIP: symbols
+      # Avoid relying on symbol stripping for MSVC release builds.
+      CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.os == 'windows-2022' && 'none' || 'symbols' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +152,9 @@ jobs:
         # uses a license that has not been reviewed; --fail also fails on
         # license expressions that cannot be read.
         run: cargo about generate --locked --fail --config about.toml about-template.hbs -o THIRD_PARTY_LICENSES
-      - name: Package
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           TARGET: ${{ matrix.target }}
@@ -163,7 +172,9 @@ jobs:
             (cd dist && shasum -a 256 "${archive}" > "${archive}.sha256")
           fi
           ls -l dist
-      - name: Smoke-test the packaged binary
+      - name: Smoke-test the packaged binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           TARGET: ${{ matrix.target }}
@@ -173,6 +184,33 @@ jobs:
           tar -xzf "dist/cherrypi-fetch-${VERSION}-${TARGET}.tar.gz" -C smoke
           test -s smoke/THIRD_PARTY_LICENSES
           ./smoke/cherrypi-fetch --version
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist, staging | Out-Null
+          Copy-Item "target/$env:TARGET/release/cherrypi-fetch.exe" staging/
+          Copy-Item LICENSE, README.md, THIRD_PARTY_LICENSES staging/
+          $archive = "cherrypi-fetch-$env:VERSION-$env:TARGET.zip"
+          Compress-Archive -Path staging/* -DestinationPath "dist/$archive"
+          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$PWD/dist/$archive.sha256", "$hash  $archive`n")
+      - name: Smoke-test the packaged binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive "dist/cherrypi-fetch-$env:VERSION-$env:TARGET.zip" -DestinationPath smoke
+          if ((Get-Item smoke/THIRD_PARTY_LICENSES).Length -eq 0) { throw 'Empty license notices' }
+          & ./smoke/cherrypi-fetch.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cherrypi-fetch-${{ matrix.target }}

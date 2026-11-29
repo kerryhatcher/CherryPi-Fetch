@@ -70,6 +70,10 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target
 pkg-fmt = "tgz"
 bin-dir = "{ bin }{ binary-ext }"
 
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }.zip"
+pkg-fmt = "zip"
+
 # Only this crate's own tests turn the address-check bypass on: the dev-dependency
 # enables the __test-hooks feature for `cargo test`, and downstream users never see it.
 [dev-dependencies]
