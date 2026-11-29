@@ -14,18 +14,25 @@ cargo install --locked cherrypi-fetch    # build from source, with the locked de
 ```
 
 `cargo binstall` needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)
-and fetches the prebuilt archive from the GitHub release. Prebuilt archives
-exist for x86_64 Linux (glibc) and Apple-silicon macOS only; other targets
-fall back to a source build, which needs the
-[system packages](#building-from-source).
+and fetches the prebuilt archive from the GitHub release. Prebuilt targets are:
+
+- Linux x86_64 (`x86_64-unknown-linux-gnu`, glibc 2.35+)
+- Linux ARM64 (`aarch64-unknown-linux-gnu`, glibc 2.35+)
+- Apple-silicon macOS (`aarch64-apple-darwin`)
+- Windows x86_64 (`x86_64-pc-windows-msvc`), as a ZIP containing
+  `cherrypi-fetch.exe`, `libEGL.dll` and `libGLESv2.dll`.
+
+On Windows, `cargo binstall` and `cargo install` do not install the ANGLE
+DLLs. Download the ZIP from GitHub Releases instead. Other targets require a
+source build and the [system packages](#building-from-source).
 
 Or download the archive for your platform from the
 [Releases](https://github.com/kerryhatcher/CherryPi-Fetch/releases) page and
 check its checksum:
 
 ```sh
-VERSION=0.1.0
-TARGET=x86_64-unknown-linux-gnu   # or aarch64-apple-darwin
+VERSION=0.3.0
+TARGET=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu or aarch64-apple-darwin
 curl -LO "https://github.com/kerryhatcher/CherryPi-Fetch/releases/download/v${VERSION}/cherrypi-fetch-${VERSION}-${TARGET}.tar.gz"
 curl -LO "https://github.com/kerryhatcher/CherryPi-Fetch/releases/download/v${VERSION}/cherrypi-fetch-${VERSION}-${TARGET}.tar.gz.sha256"
 sha256sum -c "cherrypi-fetch-${VERSION}-${TARGET}.tar.gz.sha256"   # shasum -a 256 -c on macOS
@@ -47,6 +54,7 @@ cherrypi-fetch --json --max-chars 20000 https://a.example/ https://b.example/
 |---|---|---|
 | `--timeout <secs>` | 20 | Time allowed for each page to load and settle (1–600) |
 | `--user-agent <str>` | Windows Firefox 160 | User-Agent for the page and its requests |
+| `--format <fmt>` | text | Output format: `text`, `markdown` or `md` |
 | `--json` | off | One JSON object per URL (JSON Lines) instead of text |
 | `--max-chars <n>` | none | Keep at most this many characters of each page's text |
 | `--allow-private` | off | Allow loopback, private and link-local destinations (local testing) |
@@ -104,7 +112,7 @@ validation commands and the format versions checked.
 ## Library
 
 ```rust
-// Cargo.toml: cherrypi-fetch = "0.1", url = "2"
+// Cargo.toml: cherrypi-fetch = "0.3", url = "2"
 async fn demo() -> Result<(), cherrypi_fetch::RenderError> {
     cherrypi_fetch::configure(cherrypi_fetch::RendererConfig {
         user_agent: "MyTool/1.0".into(),
@@ -128,7 +136,7 @@ whole process and are fixed after the first render. After
 ## Building from source
 
 Servo needs a C/C++ toolchain, CMake, Clang and a GL stack. On Debian and
-Ubuntu, the packages CI installs on `ubuntu-24.04` are:
+Ubuntu, the packages CI installs on `ubuntu-22.04` are:
 
 ```sh
 sudo apt-get update
@@ -210,8 +218,9 @@ captured no text, it fails (`ok:false`, exit 1).
   register a service worker, so that path is unverified.
 - **Not for CAPTCHA or login-walled pages.** A page that blocks automated
   browsers, or that needs a login, comes back blank or incomplete.
-- **Prebuilt archives are only published for x86_64 Linux (glibc 2.39+) and
-  Apple-silicon macOS.** Every other target builds from source.
+- **Prebuilt archives are published for Linux x86_64 and ARM64 (glibc 2.35+),
+  Apple-silicon macOS, and Windows x86_64 (ZIP).** Every other target builds
+  from source.
 
 ## Licensing
 
@@ -253,7 +262,7 @@ is built around pages that misbehave:
 - **A Windows Firefox User-Agent by default.** konippi exposes a user agent
   on its crawl options, but its README does not say what its default is.
 
-It returns text (and a JSON record with `--json`), not Markdown, a screenshot
+It returns text or Markdown (and a JSON record with `--json`), not a screenshot
 or a schema, and it does not crawl.
 
 The non-default `__test-hooks` feature turns the private-address check off for
