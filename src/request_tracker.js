@@ -14,10 +14,16 @@
         var networkStreams = new WeakSet();
         var networkReaders = new WeakSet();
         var networkResponses = new WeakSet();
+        var response = window.Response && window.Response.prototype;
+        var bodyGetter = response && Object.getOwnPropertyDescriptor(response, 'body')?.get;
+        function responseBody(value) {
+            try { return bodyGetter && bodyGetter.call(value); } catch (_) { return null; }
+        }
         function markResponse(response) {
             if (response && typeof response === 'object') {
                 networkResponses.add(response);
-                if (response.body) networkStreams.add(response.body);
+                var body = responseBody(response);
+                if (body && typeof body === 'object') networkStreams.add(body);
             }
         }
         var originalFetch = window.fetch;
@@ -52,10 +58,10 @@
             } catch (_) {}
         }
         function isNetworkResponse(response) {
-            return networkResponses.has(response) || (response && response.body && networkStreams.has(response.body));
+            var body = responseBody(response);
+            return networkResponses.has(response) || (body && networkStreams.has(body));
         }
         try {
-            var response = window.Response && window.Response.prototype;
             ['text', 'json', 'arrayBuffer', 'blob', 'bytes', 'formData'].forEach(function (name) {
                 wrapPromiseMethod(response, name, isNetworkResponse);
             });
@@ -75,6 +81,14 @@
             }
             var stream = window.ReadableStream && window.ReadableStream.prototype;
             wrapPromiseMethod(stream, 'pipeTo', networkStreams);
+            if (stream && typeof stream.pipeThrough === 'function') {
+                var pipeThrough = stream.pipeThrough;
+                stream.pipeThrough = function () {
+                    var result = pipeThrough.apply(this, arguments);
+                    if (networkStreams.has(this) && result && typeof result === 'object') networkStreams.add(result);
+                    return result;
+                };
+            }
             if (stream && typeof stream.getReader === 'function') {
                 var getReader = stream.getReader;
                 stream.getReader = function () {
