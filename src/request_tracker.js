@@ -39,7 +39,7 @@
                 if (!prototype || typeof prototype[name] !== 'function') return;
                 var original = prototype[name];
                 prototype[name] = function () {
-                    if (!tracked.has(this)) return original.apply(this, arguments);
+                    if (!(typeof tracked === 'function' ? tracked(this) : tracked.has(this))) return original.apply(this, arguments);
                     pending++;
                     var done = false;
                     function finish() { if (!done) { done = true; pending--; completed++; } }
@@ -51,18 +51,22 @@
                 };
             } catch (_) {}
         }
+        function isNetworkResponse(response) {
+            return networkResponses.has(response) || (response && response.body && networkStreams.has(response.body));
+        }
         try {
             var response = window.Response && window.Response.prototype;
             ['text', 'json', 'arrayBuffer', 'blob', 'bytes', 'formData'].forEach(function (name) {
-                wrapPromiseMethod(response, name, networkResponses);
+                wrapPromiseMethod(response, name, isNetworkResponse);
             });
         } catch (_) {}
         try {
             if (response && typeof response.clone === 'function') {
                 var clone = response.clone;
                 response.clone = function () {
+                    var tracked = isNetworkResponse(this);
                     var result = clone.apply(this, arguments);
-                    if (networkResponses.has(this)) {
+                    if (tracked) {
                         markResponse(this);
                         markResponse(result);
                     }
@@ -70,6 +74,7 @@
                 };
             }
             var stream = window.ReadableStream && window.ReadableStream.prototype;
+            wrapPromiseMethod(stream, 'pipeTo', networkStreams);
             if (stream && typeof stream.getReader === 'function') {
                 var getReader = stream.getReader;
                 stream.getReader = function () {
