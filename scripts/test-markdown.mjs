@@ -166,6 +166,8 @@ check('consecutive terminal breaks', renderMarkdown(body(el('p', {}, [text('firs
 check('consecutive interior breaks', renderMarkdown(body(el('p', {}, [text('a'), el('br'), el('br'), text('b')]))), '\n\na\\\n\\\nb\n\n');
 check('literal backslash before terminal break', renderMarkdown(body(el('p', {}, [text('foo\\'), el('br')]))), '\n\nfoo\\\\\n\n');
 check('literal backslash in nested block', renderMarkdown(body(el('div', {}, [el('p', {}, [text('foo\\')])]))), '\n\nfoo\\\\\n\n');
+check('terminal break before empty child block', renderMarkdown(body(el('div', {}, [text('foo'), el('br'), el('div')]))), '\n\nfoo\n\n');
+check('literal backslash before break and empty child block', renderMarkdown(body(el('div', {}, [text('foo\\'), el('br'), el('div')]))), '\n\nfoo\\\\\n\n');
 check('literal backslash before break in nested quote', renderMarkdown(body(el('blockquote', {}, [el('p', {}, [text('foo\\'), el('br')])]))), '\n\n> foo\\\\\n\n');
 check('inline elements in definition lists', renderMarkdown(body(el('dl', {}, [
   el('dt', {}, [text('A '), el('strong', {}, [text('term')])]),

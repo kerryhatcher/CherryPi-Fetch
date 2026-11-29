@@ -56,13 +56,12 @@
     }
     function inline(n, depth) { return children(n, depth); }
     function trimBlock(s) {
-        while (true) {
-            s = s.replace(/[\t ]+$/, '');
-            if (!s.endsWith('\n')) break;
+        s = s.replace(/[\t\r ]+$/, '');
+        while (s.endsWith('\n')) {
             var count = 0, i = s.length - 2;
             while (i >= 0 && s[i--] === '\\') count++;
-            if (count % 2 === 0) break;
-            s = s.slice(0, -2);
+            s = s.slice(0, count % 2 === 1 ? -2 : -1);
+            s = s.replace(/[\t\r ]+$/, '');
         }
         return s.trim();
     }
