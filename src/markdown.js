@@ -9,7 +9,11 @@
         try { var v = getComputedStyle(n).visibility; return v !== 'hidden' && v !== 'collapse'; }
         catch (_) { return false; }
     }
-    function escapeText(s) { return s.replace(/[\\\[\]]/g, '\\$&'); }
+    function escapeText(s) { return s.replace(/[\\*_`\[\]<>~#]/g, '\\$&'); }
+    // Split leading and trailing whitespace away from the core, so emphasis
+    // markers can hug the core instead of eating boundary spaces. Returns
+    // null when there is no core (the string is empty or all whitespace).
+    function trimParts(s) { var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s); return m && m[2] ? [m[1], m[2], m[3]] : null; }
     function url(n, key, image) {
         try {
             var raw = attr(n, key); if (!raw.trim()) return '';
@@ -22,7 +26,16 @@
     function fence(s, min) { var runs = s.match(/`+/g) || []; return '`'.repeat(Math.max(min, 1 + runs.reduce(function (a, b) { return Math.max(a, b.length); }, 0))); }
     function walk(n, fn) {
         var out = '', nodes = n.childNodes;
-        for (var i = 0; i < nodes.length; i++) { try { out += fn(nodes[i]); } catch (_) {} }
+        for (var i = 0; i < nodes.length; i++) { try {
+            var piece = fn(nodes[i]);
+            if (!piece) continue;
+            // Inline elements move their boundary whitespace outside their
+            // markers, which can sit next to a text node that already ends in
+            // a space; collapse plain space runs across sibling boundaries
+            // (never across newlines, so block breaks are untouched).
+            if (/[\t ]$/.test(out) && /^[\t ]/.test(piece)) out = out.replace(/[\t ]+$/, '');
+            out += piece;
+        } catch (_) {} }
         return out;
     }
     function children(n, depth) { return walk(n, function (c) { return render(c, depth); }); }
@@ -69,8 +82,9 @@
             }); return '\n' + result + '\n'; }
         if (t === 'code') { x = codeText(n).replace(/[\t\r\n]/g, ' '); var tick = fence(x, 1); return tick + (/^`|`$|^ | $/.test(x) ? ' ' + x + ' ' : x) + tick; }
         x = children(n, depth);
-        if (t === 'a') { u = url(n, 'href', false); return u && x.trim() ? '[' + x.trim() + '](' + u + ')' : x; }
-        if (/^(strong|b|em|i|del|s)$/.test(t)) { var marker = /^(strong|b)$/.test(t) ? '**' : /^(del|s)$/.test(t) ? '~~' : '*'; return x.trim() ? marker + x.trim() + marker : x; }
+        var ws = trimParts(x);
+        if (t === 'a') { u = url(n, 'href', false); return ws && u ? ws[0] + '[' + ws[1] + '](' + u + ')' + ws[2] : x; }
+        if (/^(strong|b|em|i|del|s)$/.test(t)) { var marker = /^(strong|b)$/.test(t) ? '**' : /^(del|s)$/.test(t) ? '~~' : '*'; return ws ? ws[0] + marker + ws[1] + marker + ws[2] : x; }
         if (/^h[1-6]$/.test(t)) return '\n\n' + '#'.repeat(Number(t[1])) + ' ' + x.trim() + '\n\n';
         if (t === 'blockquote') return '\n\n' + x.trim().split('\n').map(function (line) { return '> ' + line; }).join('\n') + '\n\n';
         if (/^(p|div|section|article|main)$/.test(t)) return '\n\n' + x.trim() + '\n\n';

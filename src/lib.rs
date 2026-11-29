@@ -2022,7 +2022,7 @@ mod tests {
         );
 
         let markdown = render_page_with_format(
-            serve("<html><head><base href='https://example.com/base/'></head><body><main><h1>Heading</h1><p>Some <strong>bold</strong> <em>italic</em> <del>gone</del> <code>a`b</code></p><a href='../page'>link</a><a href='javascript:alert(1)'>unsafe</a><img alt='photo' src='https://user:pass@example.com/a'><ul><li>outer<ul><li>inner</li></ul></li></ul><blockquote>quote</blockquote><table><tr><th>A</th><th>B</th></tr><tr><td>x|y</td><td>z</td></tr></table><pre><code class='language-rust'>  a\n```\n</code></pre><div style='display:none'>secret</div><script>var hiddenScript = 1</script></main></body></html>"),
+            serve("<html><head><base href='https://example.com/base/'></head><body><main><h1>Heading</h1><p>Some <strong>bold</strong> <em>italic</em> <del>gone</del> <code>a`b</code></p><p>one<strong> two </strong>three</p><p>see <a href='../page'> here </a> now</p><p># hash *star* &lt;tag&gt; a_b</p><a href='../page'>link</a><a href='javascript:alert(1)'>unsafe</a><img alt='photo' src='https://user:pass@example.com/a'><ul><li>outer<ul><li>inner</li></ul></li></ul><blockquote>quote</blockquote><table><tr><th>A</th><th>B</th></tr><tr><td>x|y</td><td>z</td></tr></table><pre><code class='language-rust'>  a\n```\n</code></pre><div style='display:none'>secret</div><script>var hiddenScript = 1</script></main></body></html>"),
             Duration::from_secs(60), OutputFormat::Markdown,
         ).await.expect("markdown render");
         for expected in [
@@ -2030,6 +2030,9 @@ mod tests {
             "**bold**",
             "*italic*",
             "~~gone~~",
+            "one **two** three",
+            "see [here](https://example.com/page) now",
+            r"\# hash \*star\* \<tag\> a\_b",
             "``a`b``",
             "[link](https://example.com/page)",
             "![photo](https://example.com/a)",

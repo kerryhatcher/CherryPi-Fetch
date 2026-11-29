@@ -150,8 +150,9 @@ export default function cherrypiFetchExtension(pi: ExtensionAPI) {
       const maxChars = Math.min(Math.max(requestedMaxChars, 1), MAX_CHARS_LIMIT);
       const args = [
         "--json",
-        "--format",
-        params.format ?? "text",
+        // Only send --format for markdown. Pre-markdown 0.1.x/0.2.x binaries
+        // have no --format flag, so default (text) fetches must omit it.
+        ...(params.format === "markdown" ? ["--format", "markdown"] : []),
         "--timeout",
         String(timeoutSecs),
         "--max-chars",
