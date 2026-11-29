@@ -40,8 +40,23 @@ tar -xzf "cherrypi-fetch-${VERSION}-${TARGET}.tar.gz"
 ./cherrypi-fetch --help
 ```
 
-The archive holds the `cherrypi-fetch` binary, `LICENSE` and `README.md` at
-its root.
+On Windows PowerShell, download and verify the ZIP before extracting it:
+
+```powershell
+$archive = "cherrypi-fetch-0.3.0-x86_64-pc-windows-msvc.zip"
+$base = "https://github.com/kerryhatcher/CherryPi-Fetch/releases/download/v0.3.0"
+Invoke-WebRequest "$base/$archive" -OutFile $archive
+Invoke-WebRequest "$base/$archive.sha256" -OutFile "$archive.sha256"
+$expected = (Get-Content "$archive.sha256" -Raw).Trim().Split(' ')[0]
+if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 mismatch" }
+Expand-Archive $archive -DestinationPath .
+.\cherrypi-fetch.exe --help
+```
+
+Keep `libEGL.dll` and `libGLESv2.dll` next to `cherrypi-fetch.exe`.
+
+The Unix archives hold the `cherrypi-fetch` binary, `LICENSE` and `README.md`
+at their root.
 
 ## CLI
 
@@ -103,7 +118,7 @@ or newer, because their plugins start `cherrypi-fetch mcp`.
 |---|---|
 | Claude Code | `/plugin marketplace add kerryhatcher/CherryPi-Fetch`, then `/plugin install cherrypi-fetch@cherrypi-fetch` |
 | Codex | `codex plugin marketplace add kerryhatcher/CherryPi-Fetch`, then `codex plugin add cherrypi-fetch@cherrypi-fetch` |
-| Pi | `pi install git:github.com/kerryhatcher/CherryPi-Fetch` |
+| Pi | `pi install npm:cherrypi-fetch-pi` or `pi install git:github.com/kerryhatcher/CherryPi-Fetch` |
 | Any MCP client | Run `cherrypi-fetch mcp` as a stdio server, for example `pi mcp add cherrypi-fetch -- cherrypi-fetch mcp` |
 
 [`plugins/README.md`](plugins/README.md) has local-checkout installs,

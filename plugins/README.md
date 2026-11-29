@@ -54,10 +54,11 @@ the `fetch_page` tool.
 
 The Pi package ships a `fetch_page` tool that runs
 `cherrypi-fetch --json --max-chars N URL` directly, plus the shared skill. Pi
-1.6 has no git-source subpath syntax, so the repository root `package.json` is
-the installable package and points into `plugins/pi/`:
+can install the npm package or the GitHub repository:
 
 ```sh
+pi install npm:cherrypi-fetch-pi
+# Or install from GitHub:
 pi install git:github.com/kerryhatcher/CherryPi-Fetch
 ```
 
