@@ -11,6 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-28
+
+### Added
+
+- Markdown output mode for the CLI, library, MCP and Pi tools.
+- Linux ARM64 and Windows x86_64 prebuilt targets.
+
+### Changed
+
+- Lowered the Linux glibc floor to 2.35 by building on ubuntu-22.04.
+- Disabled cargo-binstall strategies on Windows x86_64; use the release ZIP
+  containing the ANGLE DLLs instead.
+
 ## [0.2.1] - 2026-11-28
 
 ### Fixed
@@ -140,7 +153,8 @@ Initial release: the `cherrypi-fetch` library and CLI, moved out of CherryPi's
   when at least one failed (even if others were incomplete) or the arguments
   were bad, 2 when at least one was incomplete and none failed.
 
-[Unreleased]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.1.0...v0.1.1
