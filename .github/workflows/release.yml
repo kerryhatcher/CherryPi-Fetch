@@ -136,28 +136,28 @@ jobs:
       - name: Clippy
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo clippy --all-targets --locked -- -D warnings
-      # Cargo 1.100 places test executables under
-      # target/<target>/release/build/<pkg>/<hash>/out/, not only under
-      # target/<target>/release/deps/, so compile first and then copy the Mesa
-      # DLLs next to every .exe that exists.
-      - name: Compile test executables (Windows)
-        if: runner.os == 'Windows'
-        run: cargo test --release --no-run --locked --target ${{ matrix.target }}
-      - name: Stage Mesa software OpenGL DLLs
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-ChildItem -Path "target/${{ matrix.target }}/release" -Recurse -Filter '*.exe' |
-            Select-Object -ExpandProperty DirectoryName -Unique |
-            ForEach-Object { Copy-Item "$env:MESA_X64_DIR\*.dll" -Destination $_ -Force }
       - name: Test (release)
         run: cargo test --release --locked --target ${{ matrix.target }}
       - name: Publish dry run
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo publish --dry-run --locked
       - name: Build (release)
+        if: runner.os != 'Windows'
         run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build and locate ANGLE DLLs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --target ${{ matrix.target }} --message-format=json > cargo-build.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $angle = Get-Content cargo-build.jsonl | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -match '(^|#)mozangle@0\.7\.1$' }
+          if (@($angle).Count -ne 1) { throw 'Could not uniquely locate the mozangle build output' }
+          foreach ($dll in @('libEGL.dll', 'libGLESv2.dll')) {
+            if (-not (Test-Path (Join-Path $angle.out_dir $dll))) { throw "Missing ANGLE DLL: $dll" }
+          }
+          "ANGLE_OUT_DIR=$($angle.out_dir)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install cargo-about
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -212,6 +212,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path dist, staging | Out-Null
           Copy-Item "target/$env:TARGET/release/cherrypi-fetch.exe" staging/
+          Copy-Item "$env:ANGLE_OUT_DIR/libEGL.dll", "$env:ANGLE_OUT_DIR/libGLESv2.dll" staging/
           Copy-Item LICENSE, README.md, THIRD_PARTY_LICENSES staging/
           $archive = "cherrypi-fetch-$env:VERSION-$env:TARGET.zip"
           Compress-Archive -Path staging/* -DestinationPath "dist/$archive"

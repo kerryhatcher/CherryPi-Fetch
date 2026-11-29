@@ -136,20 +136,6 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           shared-key: windows
-      # Cargo 1.100 places test executables under
-      # target/<profile>/build/<pkg>/<hash>/out/, not only under
-      # target/<profile>/deps/, so compile first and then copy the Mesa DLLs
-      # next to every .exe that exists.
-      - name: Compile test executables
-        run: cargo test --no-run --locked
-      - name: Stage Mesa software OpenGL DLLs
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-ChildItem -Path target -Recurse -Filter '*.exe' |
-            Select-Object -ExpandProperty DirectoryName -Unique |
-            ForEach-Object { Copy-Item "$env:MESA_X64_DIR\*.dll" -Destination $_ -Force }
       - name: Build and test
         run: cargo test --locked
 
