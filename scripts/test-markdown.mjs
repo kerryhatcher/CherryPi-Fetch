@@ -142,6 +142,22 @@ check(
   '\n\n| a |\n| --- |\n\n',
 );
 
+check('uneven table pads rows and delimiter',
+  renderMarkdown(body(el('table', {}, [
+    el('tr', {}, [el('td', { colspan: '2' }, [text('Summary')])]),
+    el('tr', {}, [el('td', {}, [text('A')]), el('td', {}, [text('B')])]),
+    el('tr', {}, [el('td', {}, [text('End')])]),
+  ]))), '\n\n| Summary |  |\n| --- | --- |\n| A | B |\n| End |  |\n\n');
+for (const [tag, suffix] of [['p', ''], ['p', '  '], ['h1', ''], ['blockquote', ''], ['div', '']]) {
+  const prefix = tag === 'h1' ? '# ' : tag === 'blockquote' ? '> ' : '';
+  check(`terminal br in ${tag} ${JSON.stringify(suffix)}`,
+    renderMarkdown(body(el(tag, {}, [text('first'), el('br'), text(suffix)]))),
+    `\n\n${prefix}first\n\n`);
+}
+check('terminal br in list item', renderMarkdown(body(el('ul', {}, [el('li', {}, [text('item'), el('br')])]))), '\n- item\n\n');
+check('literal backslash is preserved', renderMarkdown(body(el('p', {}, [text('foo\\')]))), '\n\nfoo\\\\\n\n');
+check('definition list separates terms', renderMarkdown(body(el('dl', {}, [el('dt', {}, [text('Term')]), el('dd', {}, [text('Definition')])]))), '\n\nTerm\n\n\n\nDefinition\n\n');
+
 // Ordered lists take start="0" as zero; missing, negative or non-numeric
 // values keep the CommonMark default of one.
 const list = (...kids) => body(el('ol', {}, kids));

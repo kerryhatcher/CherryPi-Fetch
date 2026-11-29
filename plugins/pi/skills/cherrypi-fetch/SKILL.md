@@ -87,7 +87,8 @@ cargo binstall cherrypi-fetch           # prebuilt binary, no Servo build
 cargo install --locked cherrypi-fetch   # build from source
 ```
 
-Prebuilt binaries exist for x86_64 Linux (glibc) and Apple-silicon macOS.
+Prebuilt binaries exist for x86_64/ARM64 Linux (glibc 2.35+), Apple-silicon
+macOS, and Windows x86_64 (ZIP from Releases).
 Other targets build Servo from source and need the system packages listed in
 the project README.
 

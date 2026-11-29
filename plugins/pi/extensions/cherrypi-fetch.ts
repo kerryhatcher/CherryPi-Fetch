@@ -22,7 +22,8 @@ const EXIT_GRACE_MS = 10_000;
 const INSTALL_HINT = `Install cherrypi-fetch, then try again:
   cargo binstall cherrypi-fetch           # prebuilt binary, no Servo build
   cargo install --locked cherrypi-fetch   # build from source
-Prebuilt binaries exist for x86_64 Linux and Apple-silicon macOS. See
+Prebuilt binaries exist for x86_64/ARM64 Linux, Apple-silicon macOS, and
+Windows x86_64 (ZIP from Releases). See
 https://github.com/kerryhatcher/CherryPi-Fetch#install`;
 
 /** The object the CLI prints with `--json`. */
