@@ -89,6 +89,15 @@
                     return branches;
                 };
             }
+            if (typeof window.ReadableStreamDefaultReader === 'function') {
+                window.ReadableStreamDefaultReader = new Proxy(window.ReadableStreamDefaultReader, {
+                    construct: function (target, args, newTarget) {
+                        var reader = Reflect.construct(target, args, newTarget);
+                        if (networkStreams.has(args[0])) networkReaders.add(reader);
+                        return reader;
+                    }
+                });
+            }
             wrapPromiseMethod(window.ReadableStreamDefaultReader && window.ReadableStreamDefaultReader.prototype, 'read', networkReaders);
         } catch (_) {}
         var xhr = window.XMLHttpRequest && window.XMLHttpRequest.prototype;

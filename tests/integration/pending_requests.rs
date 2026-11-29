@@ -25,6 +25,9 @@ pub async fn page_requests_hold_settling_until_finished() {
         "/xhr-reuse" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var x=new XMLHttpRequest(), first=true;x.onload=function(){if(first){first=false;x.open('POST','/slow');x.send();x.dispatchEvent(new Event('loadend'))}else{document.body.textContent='second POST finished'}};x.open('POST','/immediate-response');x.send()},400);</script></body></html>"),
         "/local-stream" => Reply::html("<html><body>local stream<script>new ReadableStream().getReader().read();new Response(new ReadableStream()).text();</script></body></html>"),
         "/reader-stream" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.body.getReader().read()}).then(function(){document.body.textContent='reader finished'})},400);</script></body></html>"),
+        "/constructed-reader" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';var reader=new ReadableStreamDefaultReader(r.body);if(!(reader instanceof ReadableStreamDefaultReader)) throw Error('instanceof failed');return reader.read()}).then(function(){document.body.textContent='reader finished'})},400);</script></body></html>"),
+        "/cloned-response" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.clone().text()}).then(function(){document.body.textContent='clone finished'})},400);</script></body></html>"),
+        "/teed-stream" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.body.tee()[0].getReader().read()}).then(function(){document.body.textContent='tee finished'})},400);</script></body></html>"),
         "/xhr-abort-onload" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var x=new XMLHttpRequest();x.onload=function(){x.abort();document.body.textContent='onload aborted'};x.open('POST','/immediate-response');x.send()},400);</script></body></html>"),
         "/immediate-response" => Reply::text("first POST"),
         "/immediate" => Reply::html("<html><head><script>fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.body.textContent=t});</script></head><body>placeholder</body></html>"),
@@ -93,17 +96,32 @@ pub async fn page_requests_hold_settling_until_finished() {
         "{page:?}"
     );
     assert!(page.incomplete.is_none(), "{page:?}");
-    let page = render_page(
-        format!("{base}/reader-stream").parse().unwrap(),
-        Duration::from_secs(2),
-    )
-    .await
-    .unwrap();
-    assert!(page.text.contains("headers received"), "{page:?}");
-    assert!(page.incomplete.is_some(), "{page:?}");
+    for path in [
+        "reader-stream",
+        "constructed-reader",
+        "cloned-response",
+        "teed-stream",
+    ] {
+        let page = render_page(
+            format!("{base}/{path}").parse().unwrap(),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert!(page.text.contains("headers received"), "{path}: {page:?}");
+        assert!(
+            page.incomplete
+                .as_deref()
+                .is_some_and(|s| s.contains("still waiting on its own requests")),
+            "{path}: {page:?}"
+        );
+    }
     for (path, marker) in [
         ("local-stream", "local stream"),
         ("reader-stream", "reader finished"),
+        ("constructed-reader", "reader finished"),
+        ("cloned-response", "clone finished"),
+        ("teed-stream", "tee finished"),
         ("xhr-abort-onload", "onload aborted"),
         ("delayed-update", "delayed update"),
         ("xhr-reuse", "second POST finished"),
