@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-28
+
+### Fixed
+
+- Abandoned renders (dropped futures) now cancel promptly and skip queued
+  work, worker shutdown rejects queued jobs instead of starting them, and each
+  render's budget starts when the worker accepts the job rather than when
+  queued (#17).
+- Renders no longer settle early while Servo-native page requests (POSTs,
+  cross-origin fetch, streaming Response bodies, clone/tee/pipeTo/pipeThrough,
+  XHR, and accessible same-origin child frames) are still in flight, and
+  NETWORK_QUIET restarts when tracked requests complete (#16).
+- `scripts/check-plugin-versions.sh` now compares versions with SemVer 2.0.0
+  section 11 precedence and ASCII-only validation (#22).
+
 ## [0.2.0] - 2026-11-27
 
 ### Breaking
@@ -125,7 +140,8 @@ Initial release: the `cherrypi-fetch` library and CLI, moved out of CherryPi's
   when at least one failed (even if others were incomplete) or the arguments
   were bad, 2 when at least one was incomplete and none failed.
 
-[Unreleased]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kerryhatcher/CherryPi-Fetch/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kerryhatcher/CherryPi-Fetch/releases/tag/v0.1.0

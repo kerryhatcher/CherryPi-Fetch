@@ -1,6 +1,6 @@
 {
   "name": "cherrypi-fetch-pi",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Pi package for cherrypi-fetch: a fetch_page tool that renders JavaScript-heavy pages in Servo.",
   "license": "MIT",
