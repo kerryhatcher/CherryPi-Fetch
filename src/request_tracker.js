@@ -11,6 +11,15 @@
         if (window[key]) return;
         var pending = 0;
         Object.defineProperty(window, key, { value: function () { return pending; } });
+        var networkStreams = new WeakSet();
+        var networkReaders = new WeakSet();
+        var networkResponses = new WeakSet();
+        function markResponse(response) {
+            if (response && typeof response === 'object') {
+                networkResponses.add(response);
+                if (response.body) networkStreams.add(response.body);
+            }
+        }
         var originalFetch = window.fetch;
         if (typeof originalFetch === 'function') {
             try {
@@ -19,17 +28,18 @@
                     pending++;
                     var done = false;
                     function finish() { if (!done) { done = true; pending--; completed++; } }
-                    try { result.then(finish, finish); } catch (_) { finish(); }
+                    try { result.then(function (response) { try { markResponse(response); } finally { finish(); } }, finish); } catch (_) { finish(); }
                     return result;
                 };
             } catch (_) {}
         }
         // Count active body reads, not unread responses.
-        function wrapPromiseMethod(prototype, name) {
+        function wrapPromiseMethod(prototype, name, tracked) {
             try {
                 if (!prototype || typeof prototype[name] !== 'function') return;
                 var original = prototype[name];
                 prototype[name] = function () {
+                    if (!tracked.has(this)) return original.apply(this, arguments);
                     pending++;
                     var done = false;
                     function finish() { if (!done) { done = true; pending--; completed++; } }
@@ -44,11 +54,42 @@
         try {
             var response = window.Response && window.Response.prototype;
             ['text', 'json', 'arrayBuffer', 'blob', 'bytes', 'formData'].forEach(function (name) {
-                wrapPromiseMethod(response, name);
+                wrapPromiseMethod(response, name, networkResponses);
             });
         } catch (_) {}
         try {
-            wrapPromiseMethod(window.ReadableStreamDefaultReader && window.ReadableStreamDefaultReader.prototype, 'read');
+            if (response && typeof response.clone === 'function') {
+                var clone = response.clone;
+                response.clone = function () {
+                    var result = clone.apply(this, arguments);
+                    if (networkResponses.has(this)) {
+                        markResponse(this);
+                        markResponse(result);
+                    }
+                    return result;
+                };
+            }
+            var stream = window.ReadableStream && window.ReadableStream.prototype;
+            if (stream && typeof stream.getReader === 'function') {
+                var getReader = stream.getReader;
+                stream.getReader = function () {
+                    var reader = getReader.apply(this, arguments);
+                    if (networkStreams.has(this)) networkReaders.add(reader);
+                    return reader;
+                };
+            }
+            if (stream && typeof stream.tee === 'function') {
+                var tee = stream.tee;
+                stream.tee = function () {
+                    var branches = tee.apply(this, arguments);
+                    if (networkStreams.has(this)) {
+                        networkStreams.add(branches[0]);
+                        networkStreams.add(branches[1]);
+                    }
+                    return branches;
+                };
+            }
+            wrapPromiseMethod(window.ReadableStreamDefaultReader && window.ReadableStreamDefaultReader.prototype, 'read', networkReaders);
         } catch (_) {}
         var xhr = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
         if (xhr && typeof xhr.send === 'function' && typeof xhr.open === 'function') {
@@ -56,6 +97,7 @@
                 var active = new WeakMap();
                 var open = xhr.open;
                 var send = xhr.send;
+                var abort = xhr.abort;
                 function retire(request, token) {
                     if (!token.done) {
                         token.done = true;
@@ -68,6 +110,12 @@
                 xhr.open = function () {
                     var token = active.get(this);
                     var result = open.apply(this, arguments);
+                    if (token) retire(this, token);
+                    return result;
+                };
+                if (typeof abort === 'function') xhr.abort = function () {
+                    var token = active.get(this);
+                    var result = abort.apply(this, arguments);
                     if (token) retire(this, token);
                     return result;
                 };

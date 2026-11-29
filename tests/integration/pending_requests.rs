@@ -23,6 +23,9 @@ pub async fn page_requests_hold_settling_until_finished() {
         }
         "/delayed-update" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(){setTimeout(function(){document.body.textContent='delayed update'},500)})},400);</script></body></html>"),
         "/xhr-reuse" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var x=new XMLHttpRequest(), first=true;x.onload=function(){if(first){first=false;x.open('POST','/slow');x.send();x.dispatchEvent(new Event('loadend'))}else{document.body.textContent='second POST finished'}};x.open('POST','/immediate-response');x.send()},400);</script></body></html>"),
+        "/local-stream" => Reply::html("<html><body>local stream<script>new ReadableStream().getReader().read();new Response(new ReadableStream()).text();</script></body></html>"),
+        "/reader-stream" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.body.getReader().read()}).then(function(){document.body.textContent='reader finished'})},400);</script></body></html>"),
+        "/xhr-abort-onload" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var x=new XMLHttpRequest();x.onload=function(){x.abort();document.body.textContent='onload aborted'};x.open('POST','/immediate-response');x.send()},400);</script></body></html>"),
         "/immediate-response" => Reply::text("first POST"),
         "/immediate" => Reply::html("<html><head><script>fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){document.body.textContent=t});</script></head><body>placeholder</body></html>"),
         "/abort" => Reply::html("<html><body><script>setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.abort();document.body.append('xhr aborted ');fetch('http://127.0.0.1:1/fail', {method:'POST'}).catch(function(){document.body.append('fetch rejected')});},400);</script></body></html>"),
@@ -90,7 +93,18 @@ pub async fn page_requests_hold_settling_until_finished() {
         "{page:?}"
     );
     assert!(page.incomplete.is_none(), "{page:?}");
+    let page = render_page(
+        format!("{base}/reader-stream").parse().unwrap(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert!(page.text.contains("headers received"), "{page:?}");
+    assert!(page.incomplete.is_some(), "{page:?}");
     for (path, marker) in [
+        ("local-stream", "local stream"),
+        ("reader-stream", "reader finished"),
+        ("xhr-abort-onload", "onload aborted"),
         ("delayed-update", "delayed update"),
         ("xhr-reuse", "second POST finished"),
         ("stream-page", "stream finished"),
