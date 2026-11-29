@@ -71,7 +71,9 @@
                 while (ancestor && ancestor !== n) { if (!allowed(ancestor)) { show = false; break; } ancestor = ancestor.parentElement; }
                 if (!show) continue; var cells = row.children, line = [], hasVisible = false;
                 for (var j = 0; j < cells.length; j++) if (/^(td|th)$/.test(tag(cells[j])) && allowed(cells[j])) {
-                    var cellText = inline(cells[j], depth).trim().replace(/\|/g, '\\|').replace(/\n/g, ' ');
+                    // A <br> leaves a hard-break backslash before the newline;
+                    // inside a table row that break becomes a plain space.
+                    var cellText = inline(cells[j], depth).trim().replace(/\\\n/g, ' ').replace(/\n/g, ' ').replace(/\|/g, '\\|');
                     line.push(cellText);
                     if (visible(cells[j]) || cellText.length > 0) hasVisible = true;
                 }
@@ -80,10 +82,13 @@
             } return lines.length ? '\n\n' + lines.join('\n') + '\n\n' : '';
         }
         if (!visible(n)) return children(n, depth);
-        if (t === 'br') return '\n';
+        // A trailing backslash keeps the break explicit after trailing
+        // whitespace on the line is trimmed (CommonMark hard line break).
+        if (t === 'br') return '\\\n';
         if (t === 'hr') return '\n\n---\n\n';
         if (t === 'img') { x = escapeText(attr(n, 'alt')); u = url(n, 'src', true); return x && u ? '![' + x + '](' + u + ')' : ''; }
-        if (t === 'ul' || t === 'ol') { var result = '', num = parseInt(attr(n, 'start'), 10) || 1;
+        if (t === 'ul' || t === 'ol') { var result = '';
+            var parsed = parseInt(attr(n, 'start'), 10), num = isNaN(parsed) || parsed < 0 ? 1 : parsed;
             walk(n, function (c) { if (tag(c) !== 'li' || !allowed(c)) return ''; var marker = t === 'ol' ? (num++) + '. ' : '- ';
                 var content = children(c, depth + 1).trim(), parts = content.split('\n'), indent = ' '.repeat(marker.length);
                 result += marker + parts[0] + '\n';
