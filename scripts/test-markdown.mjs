@@ -148,6 +148,29 @@ check('uneven table pads rows and delimiter',
     el('tr', {}, [el('td', {}, [text('A')]), el('td', {}, [text('B')])]),
     el('tr', {}, [el('td', {}, [text('End')])]),
   ]))), '\n\n| Summary |  |\n| --- | --- |\n| A | B |\n| End |  |\n\n');
+check('colspan sets width with a single-cell body',
+  renderMarkdown(body(el('table', {}, [
+    el('tr', {}, [el('td', { colspan: '2' }, [text('Summary')])]),
+    el('tr', {}, [el('td', {}, [text('A')])]),
+  ]))), '\n\n| Summary |  |\n| --- | --- |\n| A |  |\n\n');
+check('empty table', renderMarkdown(body(el('table'))), '');
+check('equal-width table', renderMarkdown(body(el('table', {}, [
+  el('tr', {}, [el('th', {}, [text('H')]), el('th', {}, [text('I')])]),
+  el('tr', {}, [el('td', {}, [text('A')]), el('td', {}, [text('B')])]),
+]))), '\n\n| H | I |\n| --- | --- |\n| A | B |\n\n');
+check('hidden rows do not affect table width', renderMarkdown(body(el('table', {}, [
+  el('tr', { hidden: '' }, [el('td', { colspan: '3' }, [text('Hidden')])]),
+  el('tr', {}, [el('td', {}, [text('Visible')])]),
+]))), '\n\n| Visible |\n| --- |\n\n');
+check('consecutive terminal breaks', renderMarkdown(body(el('p', {}, [text('first'), el('br'), el('br')]))), '\n\nfirst\n\n');
+check('consecutive interior breaks', renderMarkdown(body(el('p', {}, [text('a'), el('br'), el('br'), text('b')]))), '\n\na\\\n\\\nb\n\n');
+check('literal backslash before terminal break', renderMarkdown(body(el('p', {}, [text('foo\\'), el('br')]))), '\n\nfoo\\\\\n\n');
+check('literal backslash in nested block', renderMarkdown(body(el('div', {}, [el('p', {}, [text('foo\\')])]))), '\n\nfoo\\\\\n\n');
+check('literal backslash before break in nested quote', renderMarkdown(body(el('blockquote', {}, [el('p', {}, [text('foo\\'), el('br')])]))), '\n\n> foo\\\\\n\n');
+check('inline elements in definition lists', renderMarkdown(body(el('dl', {}, [
+  el('dt', {}, [text('A '), el('strong', {}, [text('term')])]),
+  el('dd', {}, [text('A '), el('em', {}, [text('definition')])]),
+]))), '\n\nA **term**\n\n\n\nA *definition*\n\n');
 for (const [tag, suffix] of [['p', ''], ['p', '  '], ['h1', ''], ['blockquote', ''], ['div', '']]) {
   const prefix = tag === 'h1' ? '# ' : tag === 'blockquote' ? '> ' : '';
   check(`terminal br in ${tag} ${JSON.stringify(suffix)}`,

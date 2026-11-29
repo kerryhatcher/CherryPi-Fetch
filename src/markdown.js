@@ -55,7 +55,17 @@
         return walk(n, codeText);
     }
     function inline(n, depth) { return children(n, depth); }
-    function trimBlock(s) { return s.replace(/(?:\\\n\s*)+$/, '').trim(); }
+    function trimBlock(s) {
+        while (true) {
+            s = s.replace(/[\t ]+$/, '');
+            if (!s.endsWith('\n')) break;
+            var count = 0, i = s.length - 2;
+            while (i >= 0 && s[i--] === '\\') count++;
+            if (count % 2 === 0) break;
+            s = s.slice(0, -2);
+        }
+        return s.trim();
+    }
     function render(n, depth) {
         if (n.nodeType === 3) return visible(n.parentElement) ? escapeText((n.nodeValue || '').replace(/[\t\r\n ]+/g, ' ')) : '';
         if (n.nodeType !== 1 || !allowed(n)) return '';
@@ -76,6 +86,10 @@
                     // inside a table row that break becomes a plain space.
                     var cellText = inline(cells[j], depth).replace(/\\\n/g, ' ').trim().replace(/\n/g, ' ').replace(/\|/g, '\\|');
                     line.push(cellText);
+                    var colspan = parseInt(attr(cells[j], 'colspan'), 10);
+                    if (!isNaN(colspan) && colspan > 1) {
+                        for (var span = 1; span < Math.min(colspan, 100); span++) line.push('');
+                    }
                     if (visible(cells[j]) || cellText.length > 0) hasVisible = true;
                 }
                 if (!line.length || !hasVisible) continue;

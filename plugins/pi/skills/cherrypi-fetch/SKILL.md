@@ -82,13 +82,16 @@ If the binary is missing, install it. The MCP server (`cherrypi-fetch mcp`,
 used by Claude Code and Codex) needs 0.2.0 or later; check with
 `cherrypi-fetch --version`. The Pi extension runs the CLI and works with 0.1.x.
 
+On Linux and macOS:
+
 ```sh
 cargo binstall cherrypi-fetch           # prebuilt binary, no Servo build
 cargo install --locked cherrypi-fetch   # build from source
 ```
 
 Prebuilt binaries exist for x86_64/ARM64 Linux (glibc 2.35+), Apple-silicon
-macOS, and Windows x86_64 (ZIP from Releases).
+macOS. On Windows x86_64, use the GitHub Releases .zip archive, which bundles
+`libEGL.dll` and `libGLESv2.dll`.
 Other targets build Servo from source and need the system packages listed in
 the project README.
 

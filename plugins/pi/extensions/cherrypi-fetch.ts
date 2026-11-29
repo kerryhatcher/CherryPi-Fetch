@@ -19,11 +19,11 @@ const MAX_TITLE_CHARS = 500;
 /** Extra time for the CLI to print its record after its own render timeout. */
 const EXIT_GRACE_MS = 10_000;
 
-const INSTALL_HINT = `Install cherrypi-fetch, then try again:
+const INSTALL_HINT = `Install cherrypi-fetch, then try again. On Linux and macOS:
   cargo binstall cherrypi-fetch           # prebuilt binary, no Servo build
   cargo install --locked cherrypi-fetch   # build from source
-Prebuilt binaries exist for x86_64/ARM64 Linux, Apple-silicon macOS, and
-Windows x86_64 (ZIP from Releases). See
+On Windows x86_64, use the GitHub Releases .zip archive, which bundles
+libEGL.dll and libGLESv2.dll. See
 https://github.com/kerryhatcher/CherryPi-Fetch#install`;
 
 /** The object the CLI prints with `--json`. */
