@@ -73,7 +73,7 @@
                 for (var j = 0; j < cells.length; j++) if (/^(td|th)$/.test(tag(cells[j])) && allowed(cells[j])) {
                     // A <br> leaves a hard-break backslash before the newline;
                     // inside a table row that break becomes a plain space.
-                    var cellText = inline(cells[j], depth).trim().replace(/\\\n/g, ' ').replace(/\n/g, ' ').replace(/\|/g, '\\|');
+                    var cellText = inline(cells[j], depth).replace(/\\\n/g, ' ').trim().replace(/\n/g, ' ').replace(/\|/g, '\\|');
                     line.push(cellText);
                     if (visible(cells[j]) || cellText.length > 0) hasVisible = true;
                 }

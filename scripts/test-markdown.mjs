@@ -136,6 +136,11 @@ check(
   ),
   '\n\n| a b |\n| --- |\n\n',
 );
+check(
+  'trailing br in a table cell is dropped, not a stray backslash',
+  renderMarkdown(body(el('table', {}, [el('tr', {}, [el('td', {}, [text('a'), el('br')])])]))),
+  '\n\n| a |\n| --- |\n\n',
+);
 
 // Ordered lists take start="0" as zero; missing, negative or non-numeric
 // values keep the CommonMark default of one.
