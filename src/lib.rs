@@ -1487,7 +1487,7 @@ fn render_one(
                 let generation = snapshot.borrow().generation;
                 let shared = snapshot.clone();
                 let script = if job.format == OutputFormat::Markdown {
-                    SNAPSHOT_SCRIPT.replace("var error = false;", &format!("try {{ text = ({}) (body); }} catch (_) {{ text = ''; }} var error = false;", include_str!("markdown.js")))
+                    SNAPSHOT_SCRIPT.replace("return {title: title, text: text, error_page:", &format!("    if (!error) {{ try {{ var markdown = ({}) (body); if (typeof markdown === 'string') text = markdown; }} catch (_) {{}} }} return {{title: title, text: text, error_page:", include_str!("markdown.js")))
                 } else {
                     SNAPSHOT_SCRIPT.to_string()
                 };
@@ -1708,38 +1708,70 @@ fn cancel_pending(proxy: &mut Proxy, delegate: &PageDelegate) {
     CLEANUP_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Collapse whitespace within each line and drop empty lines.
+/// Limit blank lines outside fenced code while preserving fenced content.
 fn normalize_markdown(text: &str) -> String {
     let mut result = Vec::new();
-    let mut fence = 0;
+    let mut fence: Option<(String, usize)> = None;
     let mut blanks = 0;
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        let ticks = trimmed.chars().take_while(|c| *c == '`').count();
-        if ticks >= 3 {
-            if fence == 0 {
-                fence = ticks;
-            } else if ticks >= fence && trimmed[ticks..].trim().is_empty() {
-                fence = 0;
-            }
-            blanks = 0;
-            result.push(line.trim_end().to_string());
-        } else if fence > 0 {
-            result.push(line.to_string());
-        } else {
-            let line = line.trim_end();
-            if line.is_empty() {
-                blanks += 1;
-                if blanks > 2 {
-                    continue;
+        if let Some((prefix, count)) = &fence {
+            if let Some(rest) = line.strip_prefix(prefix.as_str()) {
+                let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+                if ticks >= *count && rest[ticks..].trim().is_empty() {
+                    fence = None;
                 }
-            } else {
-                blanks = 0;
             }
             result.push(line.to_string());
+            continue;
         }
+        let prefix_len = line
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'>' | b'\t'))
+            .count();
+        let mut rest = &line[prefix_len..];
+        let mut prefix = line[..prefix_len].to_string();
+        // A fence can start on the same line as a list marker; its closing
+        // fence uses the marker's width as indentation.
+        let marker_len =
+            if rest.starts_with("- ") || rest.starts_with("+ ") || rest.starts_with("* ") {
+                2
+            } else {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                if digits > 0
+                    && (rest[digits..].starts_with(". ") || rest[digits..].starts_with(") "))
+                {
+                    digits + 2
+                } else {
+                    0
+                }
+            };
+        if marker_len > 0 {
+            prefix.push_str(&" ".repeat(marker_len));
+            rest = &rest[marker_len..];
+        }
+        let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+        if ticks >= 3 {
+            fence = Some((prefix, ticks));
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            blanks += 1;
+            if blanks > 2 {
+                continue;
+            }
+        } else {
+            blanks = 0;
+        }
+        result.push(line.to_string());
     }
-    result.join("\n").trim().to_string()
+    // Remove surrounding empty lines without trimming code content.
+    while result.first().is_some_and(|line| line.is_empty()) {
+        result.remove(0);
+    }
+    while fence.is_none() && result.last().is_some_and(|line| line.is_empty()) {
+        result.pop();
+    }
+    result.join("\n")
 }
 
 fn normalize_text(text: &str) -> String {
@@ -1914,6 +1946,12 @@ mod tests {
         let _ = stream.write_all(resp.as_bytes());
     }
 
+    #[test]
+    fn markdown_fences_preserve_content_and_match_prefix_and_length() {
+        let input = "\n> ````lang\n> first  \n> ```\n> \n> last  \n> ````\n\n    ```\n    x  \n    \n    y\n    ```\n";
+        assert_eq!(normalize_markdown(input), input.trim_matches('\n'));
+    }
+
     // Servo can be started only once per process, so all render scenarios run
     // in one test.
     #[tokio::test(flavor = "multi_thread")]
@@ -2007,6 +2045,79 @@ mod tests {
                 markdown.text
             );
         }
+
+        let edge = render_page_with_format(
+            serve(r#"<body><ol start="9"><li><p>first</p><p>continued</p><ul><li>nested<ol><li>deep</li></ol></li></ul></li><li>ten<pre><code>a
+
+b
+```
+c</code></pre></li></ol><blockquote><pre>q
+
+r
+```
+s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility:visible">shown</span></div><pre>one<span style="display:none">secret</span><span hidden>secret</span><span style="visibility:hidden">secret<span style="visibility:visible">visible</span></span>two</pre><code>a  b</code><a href="https://user:pass@example.com/a">a [b] \ c</a><img alt="a [b] \ c" src="https://example.com/i"><img alt="bad" src="data:image/png;base64,abc"><table><tbody style="display:none"><tr><td>hiddenrow</td></tr></tbody><tbody><tr><td>shownrow</td></tr></tbody></table><div id="hostile">bad<span>later-sibling</span></div><script>Object.defineProperty(document.querySelector('#hostile').firstChild, 'nodeValue', {get: function () { throw Error('hostile'); }});</script></body>"#),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect("edge render");
+        for expected in [
+            "9. first\n\n\n   continued",
+            "   - nested",
+            "     1. deep",
+            "10. ten",
+            "    ````\n    a\n    \n    b\n    ```\n    c\n    ````",
+            "> ````\n> q\n> \n> r\n> ```\n> s\n> ````",
+            "shown",
+            "onevisibletwo",
+            "`a  b`",
+            r"[a \[b\] \\ c](https://example.com/a)",
+            r"![a \[b\] \\ c](https://example.com/i)",
+            "shownrow",
+            "later-sibling",
+        ] {
+            assert!(
+                edge.text.contains(expected),
+                "missing {expected:?}: {:?}",
+                edge.text
+            );
+        }
+        for unwanted in ["hiddenrow", "secret", "data:image", "user:pass", "badspan"] {
+            assert!(
+                !edge.text.contains(unwanted),
+                "unexpected {unwanted:?}: {:?}",
+                edge.text
+            );
+        }
+        for body in [
+            "<body hidden>secret</body>",
+            "<body style='display:none'>secret</body>",
+        ] {
+            let hidden = render_page_with_format(
+                serve(body),
+                Duration::from_secs(60),
+                OutputFormat::Markdown,
+            )
+            .await
+            .expect("hidden body");
+            assert!(hidden.text.is_empty(), "{:?}", hidden.text);
+        }
+        let fallback = render_page_with_format(
+            serve("<body>plain fallback<script>Object.defineProperty(document.body, 'childNodes', {get: function () { throw Error('hostile'); }});</script></body>"),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect("fallback render");
+        assert!(
+            fallback.text.contains("plain fallback"),
+            "{:?}",
+            fallback.text
+        );
+        let error = render_page_with_format(
+            serve("<title>Error loading page</title><p>Could not load the requested page: specific reason</p>"),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect_err("error page must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("Could not load the requested page: specific reason"),
+            "{error}"
+        );
 
         let started = Instant::now();
         let page = render_page(serve(SYNC_XHR), Duration::from_secs(60))

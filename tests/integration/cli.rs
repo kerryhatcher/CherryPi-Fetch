@@ -264,7 +264,14 @@ fn accepts_markdown_and_md_formats_in_text_and_json() {
             String::from_utf8_lossy(&output.stderr)
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("cli-rendered-marker"));
-        assert!(stdout.contains("# CLI heading"), "{stdout}");
+        let text = if json {
+            let record: serde_json::Value =
+                serde_json::from_str(stdout.trim()).expect("JSON record");
+            record["text"].as_str().expect("record text").to_string()
+        } else {
+            stdout.to_string()
+        };
+        assert!(text.contains("cli-rendered-marker"));
+        assert!(text.contains("# CLI heading"), "{text}");
     }
 }
