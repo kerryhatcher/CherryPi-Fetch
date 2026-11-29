@@ -1750,7 +1750,7 @@ fn normalize_markdown(text: &str) -> String {
             rest = &rest[marker_len..];
         }
         let ticks = rest.bytes().take_while(|b| *b == b'`').count();
-        if ticks >= 3 {
+        if ticks >= 3 && !rest[ticks..].contains('`') {
             fence = Some((prefix, ticks));
         }
         let line = line.trim_end();
@@ -1952,6 +1952,14 @@ mod tests {
         assert_eq!(normalize_markdown(input), input.trim_matches('\n'));
     }
 
+    #[test]
+    fn markdown_inline_backticks_do_not_open_a_fence() {
+        assert_eq!(
+            normalize_markdown("```a `` b```  \n\n\n\nnext  \n"),
+            "```a `` b```\n\n\nnext"
+        );
+    }
+
     // Servo can be started only once per process, so all render scenarios run
     // in one test.
     #[tokio::test(flavor = "multi_thread")]
@@ -2055,7 +2063,8 @@ c</code></pre></li></ol><blockquote><pre>q
 
 r
 ```
-s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility:visible">shown</span></div><pre>one<span style="display:none">secret</span><span hidden>secret</span><span style="visibility:hidden">secret<span style="visibility:visible">visible</span></span>two</pre><code>a  b</code><a href="https://user:pass@example.com/a">a [b] \ c</a><img alt="a [b] \ c" src="https://example.com/i"><img alt="bad" src="data:image/png;base64,abc"><table><tbody style="display:none"><tr><td>hiddenrow</td></tr></tbody><tbody><tr><td>shownrow</td></tr></tbody></table><div id="hostile">bad<span>later-sibling</span></div><script>Object.defineProperty(document.querySelector('#hostile').firstChild, 'nodeValue', {get: function () { throw Error('hostile'); }});</script></body>"#),
+s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility:visible">shown</span></div><pre>one<span style="display:none">secret</span><span hidden>secret</span><span style="visibility:hidden">secret<span style="visibility:visible">visible</span></span>two</pre><pre style="visibility:hidden">secret<span style="visibility:visible">  raw
+  space</span></pre><table style="visibility:hidden"><tbody><tr><td><span style="visibility:visible">visible cell</span></td></tr></tbody></table><code>a  b</code><a href="https://user:pass@example.com/a">a [b] \ c</a><img alt="a [b] \ c" src="https://example.com/i"><img alt="bad" src="data:image/png;base64,abc"><table><tbody style="display:none"><tr><td>hiddenrow</td></tr></tbody><tbody><tr><td>shownrow</td></tr></tbody></table><div id="hostile">bad<span>later-sibling</span></div><script>Object.defineProperty(document.querySelector('#hostile').firstChild, 'nodeValue', {get: function () { throw Error('hostile'); }});</script></body>"#),
             Duration::from_secs(60), OutputFormat::Markdown,
         ).await.expect("edge render");
         for expected in [
@@ -2067,6 +2076,8 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             "> ````\n> q\n> \n> r\n> ```\n> s\n> ````",
             "shown",
             "onevisibletwo",
+            "```\n  raw\n  space\n```",
+            "| visible cell |\n| --- |",
             "`a  b`",
             r"[a \[b\] \\ c](https://example.com/a)",
             r"![a \[b\] \\ c](https://example.com/i)",

@@ -36,10 +36,6 @@
         if (n.nodeType === 3) return visible(n.parentElement) ? escapeText((n.nodeValue || '').replace(/[\t\r\n ]+/g, ' ')) : '';
         if (n.nodeType !== 1 || !allowed(n)) return '';
         var t = tag(n), x, u;
-        if (!visible(n)) return children(n, depth);
-        if (t === 'br') return '\n';
-        if (t === 'hr') return '\n\n---\n\n';
-        if (t === 'img') { x = escapeText(attr(n, 'alt')); u = url(n, 'src', true); return x && u ? '![' + x + '](' + u + ')' : ''; }
         if (t === 'pre') {
             x = codeText(n).replace(/\r\n?/g, '\n');
             var code = n.querySelector('code'), cls = attr(code || n, 'class'), match = cls.match(/(?:^|\s)language-([\w+-]+)/);
@@ -48,12 +44,16 @@
         if (t === 'table') {
             var rows = n.querySelectorAll('tr'), lines = [];
             for (var i = 0; i < rows.length; i++) { var row = rows[i], ancestor = row, show = true;
-                while (ancestor && ancestor !== n) { if (!allowed(ancestor) || !visible(ancestor)) { show = false; break; } ancestor = ancestor.parentElement; }
+                while (ancestor && ancestor !== n) { if (!allowed(ancestor)) { show = false; break; } ancestor = ancestor.parentElement; }
                 if (!show) continue; var cells = row.children, line = [];
-                for (var j = 0; j < cells.length; j++) if (/^(td|th)$/.test(tag(cells[j])) && allowed(cells[j]) && visible(cells[j])) line.push(inline(cells[j], depth).trim().replace(/\|/g, '\\|').replace(/\n/g, ' '));
+                for (var j = 0; j < cells.length; j++) if (/^(td|th)$/.test(tag(cells[j])) && allowed(cells[j])) line.push(inline(cells[j], depth).trim().replace(/\|/g, '\\|').replace(/\n/g, ' '));
                 if (line.length) { lines.push('| ' + line.join(' | ') + ' |'); if (lines.length === 1) lines.push('| ' + line.map(function () { return '---'; }).join(' | ') + ' |'); }
             } return lines.length ? '\n\n' + lines.join('\n') + '\n\n' : '';
         }
+        if (!visible(n)) return children(n, depth);
+        if (t === 'br') return '\n';
+        if (t === 'hr') return '\n\n---\n\n';
+        if (t === 'img') { x = escapeText(attr(n, 'alt')); u = url(n, 'src', true); return x && u ? '![' + x + '](' + u + ')' : ''; }
         if (t === 'ul' || t === 'ol') { var result = '', num = parseInt(attr(n, 'start'), 10) || 1;
             walk(n, function (c) { if (tag(c) !== 'li' || !allowed(c)) return ''; var marker = t === 'ol' ? (num++) + '. ' : '- ';
                 var content = children(c, depth + 1).trim(), parts = content.split('\n'), indent = ' '.repeat(marker.length);
