@@ -41,6 +41,7 @@ const parameters = Type.Object({
   url: Type.String({
     description: "http or https URL to render",
   }),
+  format: Type.Optional(Type.Union([Type.Literal("text"), Type.Literal("markdown")], { default: "text" })),
   timeout_secs: Type.Optional(
     Type.Integer({
       description: "Seconds to let the page load and settle",
@@ -149,6 +150,8 @@ export default function cherrypiFetchExtension(pi: ExtensionAPI) {
       const maxChars = Math.min(Math.max(requestedMaxChars, 1), MAX_CHARS_LIMIT);
       const args = [
         "--json",
+        "--format",
+        params.format ?? "text",
         "--timeout",
         String(timeoutSecs),
         "--max-chars",

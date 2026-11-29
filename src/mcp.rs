@@ -55,6 +55,7 @@ struct FetchRequest {
     url: url::Url,
     timeout: Duration,
     max_chars: usize,
+    format: cherrypi_fetch::OutputFormat,
 }
 
 /// Serves `fetch_page`. Renders are serialized here: the render thread takes
@@ -134,7 +135,9 @@ impl FetchServer {
         // and its result is dropped.
         let started = Instant::now();
         let response_url = request.url.to_string();
-        let rendered = cherrypi_fetch::render_page(request.url, request.timeout).await;
+        let rendered =
+            cherrypi_fetch::render_page_with_format(request.url, request.timeout, request.format)
+                .await;
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         drop(_render);
         match rendered {
@@ -163,6 +166,7 @@ fn input_schema() -> JsonObject {
                 "default": 20,
                 "description": "Seconds allowed for the page to load and settle, from 1 to 600. Default 20. Must be a JSON number representable as a finite double; fractional parts below double precision are rounded."
             },
+            "format": { "type": "string", "enum": ["text", "markdown"], "default": "text" },
             "max_chars": {
                 "type": "integer",
                 "minimum": 1,
@@ -205,7 +209,14 @@ fn parse_request(arguments: Option<&JsonObject>) -> Result<FetchRequest, String>
         Some(n) => usize::try_from(n.min(MAX_CHARS_LIMIT)).unwrap_or(usize::MAX),
     };
 
+    let format = match arguments.get("format") {
+        None | Some(Value::Null) => cherrypi_fetch::OutputFormat::Text,
+        Some(Value::String(value)) if value == "text" => cherrypi_fetch::OutputFormat::Text,
+        Some(Value::String(value)) if value == "markdown" => cherrypi_fetch::OutputFormat::Markdown,
+        _ => return Err("format must be text or markdown".to_string()),
+    };
     Ok(FetchRequest {
+        format,
         url,
         timeout: Duration::from_secs(timeout_secs),
         max_chars,
@@ -411,6 +422,19 @@ mod tests {
         .unwrap();
         assert_eq!(request.timeout, Duration::from_secs(20));
         assert_eq!(request.max_chars, 40_000);
+    }
+
+    #[test]
+    fn validates_format() {
+        assert_eq!(
+            parse(json!({"url":"https://a.test/", "format":"markdown"}))
+                .unwrap()
+                .format,
+            cherrypi_fetch::OutputFormat::Markdown
+        );
+        assert!(parse(json!({"url":"https://a.test/", "format":"html"}))
+            .unwrap_err()
+            .contains("format"));
     }
 
     #[test]

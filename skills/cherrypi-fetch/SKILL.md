@@ -90,3 +90,5 @@ cargo install --locked cherrypi-fetch   # build from source
 Prebuilt binaries exist for x86_64 Linux (glibc) and Apple-silicon macOS.
 Other targets build Servo from source and need the system packages listed in
 the project README.
+
+For structured output, use `cherrypi-fetch --format markdown URL` or pass `format: "markdown"` to the `fetch_page` tool. The default is plain text.

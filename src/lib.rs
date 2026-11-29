@@ -501,10 +501,12 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
         } catch (_) {}\
     }\
     count(window, 0);\
-    var body = document.body;\
-    var title = document.title;\
+    var body = null, title = '';\
+    try { body = document.body; } catch (_) {}\
+    try { title = document.title; } catch (_) {}\
     if (!body) { return {title: title, text: '', error_page: '', pending_requests: String(pending), completed_requests: String(completed)}; }\
-    var text = body.innerText;\
+    var text;\
+    try { text = body.innerText; } catch (_) {}\
     if (typeof text !== 'string') {\
         try {\
             var copy = Node.prototype.cloneNode.call(body, true);\
@@ -529,6 +531,14 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
     return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
 })()";
 
+/// Output representation of the rendered page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Markdown,
+}
+
 /// A rendered page: its title and the visible text, one line per block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedPage {
@@ -540,6 +550,7 @@ pub struct RenderedPage {
 }
 
 struct Job {
+    format: OutputFormat,
     url: url::Url,
     timeout: Duration,
     /// Runtime for the HTTP requests made on the page's behalf.
@@ -584,6 +595,15 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 /// Must be called from within a Tokio runtime, which also carries the HTTP
 /// requests the page's scripts make.
 pub async fn render_page(url: url::Url, timeout: Duration) -> Result<RenderedPage, RenderError> {
+    render_page_with_format(url, timeout, OutputFormat::Text).await
+}
+
+/// Render a page as visible text or Markdown.
+pub async fn render_page_with_format(
+    url: url::Url,
+    timeout: Duration,
+    format: OutputFormat,
+) -> Result<RenderedPage, RenderError> {
     if timeout.is_zero() || timeout > MAX_TIMEOUT {
         return Err(RenderError::InvalidTimeout);
     }
@@ -612,6 +632,7 @@ pub async fn render_page(url: url::Url, timeout: Duration) -> Result<RenderedPag
     let (started, start) = tokio::sync::oneshot::channel();
     let (reply, result) = tokio::sync::oneshot::channel();
     jobs.send(Job {
+        format,
         url,
         timeout: remaining,
         runtime: tokio::runtime::Handle::current(),
@@ -1465,7 +1486,12 @@ fn render_one(
                 snapshot.borrow_mut().pending = true;
                 let generation = snapshot.borrow().generation;
                 let shared = snapshot.clone();
-                webview.evaluate_javascript(SNAPSHOT_SCRIPT, move |result| {
+                let script = if job.format == OutputFormat::Markdown {
+                    SNAPSHOT_SCRIPT.replace("var error = false;", &format!("try {{ text = ({}) (body); }} catch (_) {{ text = ''; }} var error = false;", include_str!("markdown.js")))
+                } else {
+                    SNAPSHOT_SCRIPT.to_string()
+                };
+                webview.evaluate_javascript(&script, move |result| {
                     let mut snap = shared.borrow_mut();
                     if snap.generation != generation {
                         return;
@@ -1570,7 +1596,11 @@ fn render_one(
                 format!("page did not finish loading within {secs}")
             });
         }
-        let text = normalize_text(&sanitize_control(&snap.text));
+        let text = if job.format == OutputFormat::Markdown {
+            normalize_markdown(&sanitize_control(&snap.text.replace("\r\n", "\n")))
+        } else {
+            normalize_text(&sanitize_control(&snap.text))
+        };
         let incomplete = if settled {
             None
         } else if text.is_empty() {
@@ -1679,6 +1709,39 @@ fn cancel_pending(proxy: &mut Proxy, delegate: &PageDelegate) {
 }
 
 /// Collapse whitespace within each line and drop empty lines.
+fn normalize_markdown(text: &str) -> String {
+    let mut result = Vec::new();
+    let mut fence = 0;
+    let mut blanks = 0;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let ticks = trimmed.chars().take_while(|c| *c == '`').count();
+        if ticks >= 3 {
+            if fence == 0 {
+                fence = ticks;
+            } else if ticks >= fence && trimmed[ticks..].trim().is_empty() {
+                fence = 0;
+            }
+            blanks = 0;
+            result.push(line.trim_end().to_string());
+        } else if fence > 0 {
+            result.push(line.to_string());
+        } else {
+            let line = line.trim_end();
+            if line.is_empty() {
+                blanks += 1;
+                if blanks > 2 {
+                    continue;
+                }
+            } else {
+                blanks = 0;
+            }
+            result.push(line.to_string());
+        }
+    }
+    result.join("\n").trim().to_string()
+}
+
 fn normalize_text(text: &str) -> String {
     text.lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -1911,6 +1974,39 @@ mod tests {
             "hidden text leaked: {:?}",
             page.text
         );
+
+        let markdown = render_page_with_format(
+            serve("<html><head><base href='https://example.com/base/'></head><body><main><h1>Heading</h1><p>Some <strong>bold</strong> <em>italic</em> <del>gone</del> <code>a`b</code></p><a href='../page'>link</a><a href='javascript:alert(1)'>unsafe</a><img alt='photo' src='https://user:pass@example.com/a'><ul><li>outer<ul><li>inner</li></ul></li></ul><blockquote>quote</blockquote><table><tr><th>A</th><th>B</th></tr><tr><td>x|y</td><td>z</td></tr></table><pre><code class='language-rust'>  a\n```\n</code></pre><div style='display:none'>secret</div><script>var hiddenScript = 1</script></main></body></html>"),
+            Duration::from_secs(60), OutputFormat::Markdown,
+        ).await.expect("markdown render");
+        for expected in [
+            "# Heading",
+            "**bold**",
+            "*italic*",
+            "~~gone~~",
+            "``a`b``",
+            "[link](https://example.com/page)",
+            "![photo](https://example.com/a)",
+            "- outer",
+            "  - inner",
+            "> quote",
+            "x\\|y",
+            "````rust",
+            "  a",
+        ] {
+            assert!(
+                markdown.text.contains(expected),
+                "missing {expected:?}: {:?}",
+                markdown.text
+            );
+        }
+        for unwanted in ["javascript:", "user:pass", "secret", "hiddenScript"] {
+            assert!(
+                !markdown.text.contains(unwanted),
+                "unexpected {unwanted}: {:?}",
+                markdown.text
+            );
+        }
 
         let started = Instant::now();
         let page = render_page(serve(SYNC_XHR), Duration::from_secs(60))

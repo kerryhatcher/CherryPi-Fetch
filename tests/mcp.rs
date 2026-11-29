@@ -27,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// The text is written by a script, so only a real render sees it.
 const PAGE: &str = "<html><head><title>MCP Test</title></head><body>\
-    <div id=\"app\">loading</div>\
+    <h1>MCP heading</h1><div id=\"app\">loading</div>\
     <script>setTimeout(function(){document.getElementById('app').textContent='mcp-rendered-marker';},200);</script>\
     </body></html>";
 
@@ -342,6 +342,20 @@ fn serves_tools_list_and_fetches_a_page_over_stdio() {
     assert!(structured["incomplete"].is_null(), "{structured}");
     assert_eq!(structured["truncated"], false);
     assert!(structured["elapsed_ms"].is_u64(), "{structured}");
+
+    let markdown = call_fetch(&mut server, json!({"url": url, "format": "markdown"}));
+    assert!(
+        markdown["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("# MCP heading"),
+        "{markdown}"
+    );
+    let invalid = call_fetch(&mut server, json!({"url": url, "format": "html"}));
+    assert_eq!(invalid["isError"], true, "{invalid}");
+    assert!(invalid
+        .to_string()
+        .contains("format must be text or markdown"));
 
     // Renders reuse the same Servo instance: a second call also works.
     let again = call_fetch(&mut server, json!({"url": url, "max_chars": 10}));

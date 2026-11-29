@@ -8,7 +8,7 @@ use std::thread;
 
 /// The text is written by a script, so only a real render sees it.
 const PAGE: &str = "<html><head><title>CLI Test</title></head><body>\
-    <div id=\"app\">loading</div>\
+    <h1>CLI heading</h1><div id=\"app\">loading</div>\
     <script>setTimeout(function(){document.getElementById('app').textContent='cli-rendered-marker ua:'+navigator.userAgent;},200);</script>\
     </body></html>";
 
@@ -246,4 +246,25 @@ fn mcp_after_an_option_explains_itself() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("`mcp` is a subcommand"), "{stderr}");
     assert!(!stderr.contains("invalid URL"), "{stderr}");
+}
+
+#[test]
+fn accepts_markdown_and_md_formats_in_text_and_json() {
+    let url = serve();
+    for (format, json) in [("markdown", false), ("md", false), ("markdown", true)] {
+        let mut command = cherrypi_fetch();
+        command.args(["--allow-private", "--format", format]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.arg(&url).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("cli-rendered-marker"));
+        assert!(stdout.contains("# CLI heading"), "{stdout}");
+    }
 }
