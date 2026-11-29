@@ -26,6 +26,7 @@ pub async fn page_requests_hold_settling_until_finished() {
         "/local-stream" => Reply::html("<html><body>local stream<script>new ReadableStream().getReader().read();new Response(new ReadableStream()).text();</script></body></html>"),
         "/reader-stream" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.body.getReader().read()}).then(function(){document.body.textContent='reader finished'})},400);</script></body></html>"),
         "/constructed-reader" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';var reader=new ReadableStreamDefaultReader(r.body);if(!(reader instanceof ReadableStreamDefaultReader)) throw Error('instanceof failed');return reader.read()}).then(function(){document.body.textContent='reader finished'})},400);</script></body></html>"),
+        "/prototype-constructed-reader" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){var constructor=new ReadableStream().getReader().constructor;if(constructor!==ReadableStreamDefaultReader) throw Error('constructor mismatch');var reader=new constructor(r.body);if(reader.constructor!==ReadableStreamDefaultReader) throw Error('reader constructor mismatch');document.body.textContent='headers received';return reader.read()}).then(function(){document.body.textContent='reader finished'})},400);</script></body></html>"),
         "/cloned-response" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.clone().text()}).then(function(){document.body.textContent='clone finished'})},400);</script></body></html>"),
         "/teed-stream" => Reply::html("<html><body>placeholder<script>setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.body.tee()[0].getReader().read()}).then(function(){document.body.textContent='tee finished'})},400);</script></body></html>"),
         "/xhr-abort-onload" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var x=new XMLHttpRequest();x.onload=function(){x.abort();document.body.textContent='onload aborted'};x.open('POST','/immediate-response');x.send()},400);</script></body></html>"),
@@ -99,6 +100,7 @@ pub async fn page_requests_hold_settling_until_finished() {
     for path in [
         "reader-stream",
         "constructed-reader",
+        "prototype-constructed-reader",
         "cloned-response",
         "teed-stream",
     ] {
@@ -120,6 +122,7 @@ pub async fn page_requests_hold_settling_until_finished() {
         ("local-stream", "local stream"),
         ("reader-stream", "reader finished"),
         ("constructed-reader", "reader finished"),
+        ("prototype-constructed-reader", "reader finished"),
         ("cloned-response", "clone finished"),
         ("teed-stream", "tee finished"),
         ("xhr-abort-onload", "onload aborted"),

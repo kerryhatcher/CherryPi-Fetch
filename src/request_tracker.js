@@ -97,6 +97,11 @@
                         return reader;
                     }
                 });
+                try {
+                    Object.defineProperty(window.ReadableStreamDefaultReader.prototype, 'constructor', {
+                        value: window.ReadableStreamDefaultReader
+                    });
+                } catch (_) {}
             }
             wrapPromiseMethod(window.ReadableStreamDefaultReader && window.ReadableStreamDefaultReader.prototype, 'read', networkReaders);
         } catch (_) {}
