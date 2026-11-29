@@ -46,12 +46,13 @@
             var rows = n.querySelectorAll('tr'), lines = [];
             for (var i = 0; i < rows.length; i++) { var row = rows[i], ancestor = row, show = true;
                 while (ancestor && ancestor !== n) { if (!allowed(ancestor)) { show = false; break; } ancestor = ancestor.parentElement; }
-                if (!show) continue; var cells = row.children, line = [];
+                if (!show) continue; var cells = row.children, line = [], hasVisible = false;
                 for (var j = 0; j < cells.length; j++) if (/^(td|th)$/.test(tag(cells[j])) && allowed(cells[j])) {
                     var cellText = inline(cells[j], depth).trim().replace(/\|/g, '\\|').replace(/\n/g, ' ');
-                    if (visible(cells[j]) || cellText.length > 0) line.push(cellText);
+                    line.push(cellText);
+                    if (visible(cells[j]) || cellText.length > 0) hasVisible = true;
                 }
-                if (!line.length || (!visible(row) && !line.some(Boolean))) continue;
+                if (!line.length || !hasVisible) continue;
                 lines.push('| ' + line.join(' | ') + ' |'); if (lines.length === 1) lines.push('| ' + line.map(function () { return '---'; }).join(' | ') + ' |');
             } return lines.length ? '\n\n' + lines.join('\n') + '\n\n' : '';
         }
