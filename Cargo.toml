@@ -5,7 +5,6 @@ edition = "2021"
 license = "MIT"
 authors = ["Kerry Hatcher"]
 repository = "https://github.com/kerryhatcher/CherryPi-Fetch"
-homepage = "https://github.com/kerryhatcher/CherryPi-Fetch"
 readme = "README.md"
 description = "Render JavaScript-heavy web pages in Servo and return their visible text, as a library or a CLI"
 keywords = ["servo", "scraping", "headless", "spa", "mcp"]
