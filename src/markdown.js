@@ -38,6 +38,7 @@
         var t = tag(n), x, u;
         if (t === 'pre') {
             x = codeText(n).replace(/\r\n?/g, '\n');
+            if (!visible(n) && !x) return '';
             var code = n.querySelector('code'), cls = attr(code || n, 'class'), match = cls.match(/(?:^|\s)language-([\w+-]+)/);
             var f = fence(x, 3); return '\n\n' + f + (match ? match[1] : '') + '\n' + x.replace(/\n$/, '') + '\n' + f + '\n\n';
         }
@@ -46,8 +47,12 @@
             for (var i = 0; i < rows.length; i++) { var row = rows[i], ancestor = row, show = true;
                 while (ancestor && ancestor !== n) { if (!allowed(ancestor)) { show = false; break; } ancestor = ancestor.parentElement; }
                 if (!show) continue; var cells = row.children, line = [];
-                for (var j = 0; j < cells.length; j++) if (/^(td|th)$/.test(tag(cells[j])) && allowed(cells[j])) line.push(inline(cells[j], depth).trim().replace(/\|/g, '\\|').replace(/\n/g, ' '));
-                if (line.length) { lines.push('| ' + line.join(' | ') + ' |'); if (lines.length === 1) lines.push('| ' + line.map(function () { return '---'; }).join(' | ') + ' |'); }
+                for (var j = 0; j < cells.length; j++) if (/^(td|th)$/.test(tag(cells[j])) && allowed(cells[j])) {
+                    var cellText = inline(cells[j], depth).trim().replace(/\|/g, '\\|').replace(/\n/g, ' ');
+                    if (visible(cells[j]) || cellText.length > 0) line.push(cellText);
+                }
+                if (!line.length || (!visible(row) && !line.some(Boolean))) continue;
+                lines.push('| ' + line.join(' | ') + ' |'); if (lines.length === 1) lines.push('| ' + line.map(function () { return '---'; }).join(' | ') + ' |');
             } return lines.length ? '\n\n' + lines.join('\n') + '\n\n' : '';
         }
         if (!visible(n)) return children(n, depth);
