@@ -228,8 +228,57 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Expand-Archive "dist/cherrypi-fetch-$env:VERSION-$env:TARGET.zip" -DestinationPath smoke
           if ((Get-Item smoke/THIRD_PARTY_LICENSES).Length -eq 0) { throw 'Empty license notices' }
+          # The ZIP must carry the ANGLE DLLs beside the binary: without
+          # libEGL.dll and libGLESv2.dll Servo cannot initialize its renderer.
+          foreach ($dll in @('smoke/libEGL.dll', 'smoke/libGLESv2.dll')) {
+            if (-not (Test-Path $dll)) { throw "Missing DLL in release ZIP: $dll" }
+          }
           & ./smoke/cherrypi-fetch.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Then a real render against a loopback HTTP server: this proves
+          # Servo and ANGLE initialize from the extracted ZIP alone, with no
+          # build-tree DLLs on PATH.
+          # A Python 3 http.server on 127.0.0.1:0; it reports its port on
+          # stdout. Written line by line: a here-string's closing marker
+          # cannot be indented, which YAML block scalars would require.
+          $serverLines = @(
+            'from http.server import BaseHTTPRequestHandler, HTTPServer'
+            ''
+            'class Handler(BaseHTTPRequestHandler):'
+            '    def do_GET(self):'
+            "        body = b'<html><body><p>servo-angle-smoke-ok</p></body></html>'"
+            '        self.send_response(200)'
+            "        self.send_header('Content-Type', 'text/html')"
+            '        self.send_header("Content-Length", str(len(body)))'
+            '        self.end_headers()'
+            '        self.wfile.write(body)'
+            ''
+            '    def log_message(self, *args):'
+            '        pass'
+            ''
+            "server = HTTPServer(('127.0.0.1', 0), Handler)"
+            'print(server.server_port, flush=True)'
+            'server.serve_forever()'
+          )
+          $serverLines | Set-Content -Path smoke-server.py -Encoding ascii
+          $server = Start-Process -FilePath python -ArgumentList 'smoke-server.py' `
+            -PassThru -NoNewWindow -RedirectStandardOutput server-port.txt -RedirectStandardError server-err.txt
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 200
+              $portText = if (Test-Path server-port.txt) { (Get-Content server-port.txt -Raw).Trim() } else { '' }
+            } until ($portText -match '^\d+$' -or (Get-Date) -gt $deadline)
+            if ($portText -notmatch '^\d+$') { throw 'Loopback HTTP server did not report its port in time' }
+            $output = & ./smoke/cherrypi-fetch.exe --allow-private "http://127.0.0.1:$port/"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (($output -join "`n") -notmatch 'servo-angle-smoke-ok') {
+              throw 'Windows render smoke test failed: expected body text missing from the render output'
+            }
+            Write-Host "Windows render smoke test passed (port $port)"
+          } finally {
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cherrypi-fetch-${{ matrix.target }}
