@@ -10,7 +10,7 @@
       "name": "cherrypi-fetch",
       "source": "./plugins/claude-code",
       "description": "Fetch JavaScript-rendered pages through Servo and return their visible text.",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "author": {
         "name": "Kerry Hatcher",
         "url": "https://github.com/kerryhatcher"
