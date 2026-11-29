@@ -130,12 +130,20 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.os }}-${{ matrix.target }}
       # The plan's `verify` checks that need a build (clippy and the publish
       # dry run) run here, on one target, so `verify` stays a build-free gate.
       - name: Clippy
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Stage Mesa software OpenGL DLLs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "target/${{ matrix.target }}/release/deps" | Out-Null
+          Copy-Item "$env:MESA_X64_DIR\*.dll" "target/${{ matrix.target }}/release/"
+          Copy-Item "$env:MESA_X64_DIR\*.dll" "target/${{ matrix.target }}/release/deps/"
       - name: Test (release)
         run: cargo test --release --locked --target ${{ matrix.target }}
       - name: Publish dry run

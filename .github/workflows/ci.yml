@@ -91,7 +91,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          shared-key: linux
+          shared-key: linux-ubuntu-22.04
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Clippy
@@ -119,7 +119,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          shared-key: linux-arm64
+          shared-key: linux-ubuntu-22.04-arm64
       - name: Build and test
         run: cargo test --locked
 
@@ -136,6 +136,14 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           shared-key: windows
+      - name: Stage Mesa software OpenGL DLLs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path target\debug\deps | Out-Null
+          Copy-Item "$env:MESA_X64_DIR\*.dll" target\debug/
+          Copy-Item "$env:MESA_X64_DIR\*.dll" target\debug\deps/
       - name: Build and test
         run: cargo test --locked
 
