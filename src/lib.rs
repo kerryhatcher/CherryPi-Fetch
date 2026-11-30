@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use content_security_policy::Destination;
 use dpi::PhysicalSize;
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_ENCODING, COOKIE, REFERER, SET_COOKIE, UPGRADE,
+    HeaderMap, HeaderValue, ACCEPT_ENCODING, CONNECTION, COOKIE, REFERER, SET_COOKIE, UPGRADE,
     USER_AGENT as UA_HEADER,
 };
 use servo::{
@@ -471,11 +471,37 @@ const MAX_REDIRECTS: usize = 10;
 const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
     "transfer-encoding",
+    "upgrade",
+    "te",
+    "trailer",
     "content-length",
     // reqwest decodes the body, so the header no longer describes it.
     "content-encoding",
 ];
+
+/// Remove the hop-by-hop headers from a response, along with every header the
+/// response's `Connection` header names (RFC 9110, section 7.6.1). The names are
+/// read first, because removing `Connection` itself would lose them.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<String> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect();
+    for name in HOP_BY_HOP
+        .iter()
+        .copied()
+        .chain(named.iter().map(String::as_str))
+    {
+        headers.remove(name);
+    }
+}
 
 /// Script run in the page to read its title and visible text. `innerText`
 /// follows layout, so hidden elements such as collapsed menus and dropdowns
@@ -1185,9 +1211,7 @@ impl Proxy {
                 Ok(response) => {
                     store_set_cookies(servo, &response.url, &set_cookie_values(&response.headers));
                     let mut headers = response.headers;
-                    for name in HOP_BY_HOP {
-                        headers.remove(*name);
-                    }
+                    strip_hop_by_hop(&mut headers);
                     let reason = response
                         .status
                         .canonical_reason()
@@ -2387,6 +2411,35 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         ));
         assert!(!should_proxy(Destination::None, "GET", &other, Some(&page)));
         assert!(!should_proxy(Destination::None, "GET", &same, None));
+    }
+
+    #[test]
+    fn strips_hop_by_hop_headers_and_those_the_connection_header_names() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONNECTION, HeaderValue::from_static("close, x-hop-named"));
+        for name in [
+            "x-hop-named",
+            "keep-alive",
+            "upgrade",
+            "te",
+            "trailer",
+            "proxy-authenticate",
+            "proxy-connection",
+            "transfer-encoding",
+            "content-length",
+        ] {
+            headers.insert(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("1"),
+            );
+        }
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain"),
+        );
+        strip_hop_by_hop(&mut headers);
+        let kept: Vec<&str> = headers.keys().map(|name| name.as_str()).collect();
+        assert_eq!(kept, ["content-type"]);
     }
 
     #[test]
