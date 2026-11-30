@@ -37,8 +37,9 @@ fn serve() -> String {
 
 fn cherrypi_fetch() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cherrypi-fetch"));
-    // A proxy in the environment would refuse the render, so remove it unless
-    // a test sets one on purpose.
+    // The renderer ignores proxies in the environment (see
+    // a_proxy_in_the_environment_is_ignored). Clear them anyway, so every run
+    // starts from the same environment unless a test sets one on purpose.
     for name in [
         "HTTP_PROXY",
         "HTTPS_PROXY",
