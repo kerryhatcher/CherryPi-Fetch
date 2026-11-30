@@ -40,7 +40,8 @@ use std::time::{Duration, Instant};
 use content_security_policy::Destination;
 use dpi::PhysicalSize;
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_ENCODING, COOKIE, REFERER, SET_COOKIE, USER_AGENT as UA_HEADER,
+    HeaderMap, HeaderValue, ACCEPT_ENCODING, COOKIE, REFERER, SET_COOKIE, UPGRADE,
+    USER_AGENT as UA_HEADER,
 };
 use servo::{
     CookieSource, EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
@@ -877,6 +878,14 @@ fn should_proxy(
         && referrer.is_some_and(|r| r.origin() == url.origin())
 }
 
+/// Whether a load is a WebSocket opening handshake. Servo's WebSocket loader
+/// sets `Upgrade: websocket` on the request before it fetches it.
+fn is_websocket_handshake(headers: &HeaderMap) -> bool {
+    headers
+        .get(UPGRADE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
+}
+
 /// A response fetched on the page's behalf.
 struct ProxiedResponse {
     url: url::Url,
@@ -1012,6 +1021,16 @@ impl Proxy {
         }
         if self.allow_private {
             self.dispatch(load);
+            return;
+        }
+        // Servo connects a WebSocket itself, without the proxy, and resolves
+        // the host again after the check. Refusing the handshake here is the
+        // only way to keep a rebinding server from pointing the socket at a
+        // private address, so pages that use WebSockets lose them in default
+        // mode.
+        if is_websocket_handshake(&load.request.headers) {
+            tracing::debug!(host = %url.host_str().unwrap_or_default(), "refused a WebSocket in default mode");
+            cancel_load(load);
             return;
         }
         let id = self.next_id;
@@ -2368,6 +2387,16 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         ));
         assert!(!should_proxy(Destination::None, "GET", &other, Some(&page)));
         assert!(!should_proxy(Destination::None, "GET", &same, None));
+    }
+
+    #[test]
+    fn recognises_websocket_handshakes_only() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_websocket_handshake(&headers));
+        headers.insert(UPGRADE, HeaderValue::from_static("h2c"));
+        assert!(!is_websocket_handshake(&headers));
+        headers.insert(UPGRADE, HeaderValue::from_static("WebSocket"));
+        assert!(is_websocket_handshake(&headers));
     }
 
     #[test]

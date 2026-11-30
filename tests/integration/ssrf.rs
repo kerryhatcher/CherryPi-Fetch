@@ -180,3 +180,43 @@ pub async fn blocks_private_and_non_http_destinations() {
         "requests from a finished render reached the network"
     );
 }
+
+/// A WebSocket handshake is refused in default mode. Servo would connect the
+/// socket itself, without the checking proxy, and resolve the host again. The
+/// first answer is marked public here, as a DNS-rebinding server's first answer
+/// would be, so the only thing that can stop the handshake is the refusal.
+pub async fn websocket_handshake_is_refused_in_default_mode() {
+    crate::common::setup();
+    let (target, hits) = counting_server();
+    let port = target
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .rsplit_once(':')
+        .map(|(_, port)| port.parse::<u16>().unwrap())
+        .unwrap();
+    crate::common::mark_public(&[("127.0.0.1", port)]);
+    let page = render_page(
+        data_page(&format!(
+            "<html><body><div id='out'>no socket</div>\
+             <script>\
+             document.getElementById('out').textContent = 'ws-ran';\
+             new WebSocket('ws://127.0.0.1:{port}/');\
+             </script></body></html>"
+        )),
+        Duration::from_secs(30),
+    )
+    .await
+    .expect("the data: page should render");
+    crate::common::mark_public(&[]);
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        page.text.contains("ws-ran"),
+        "the script did not run, so the test would be vacuous: {:?}",
+        page.text
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "a WebSocket handshake reached the network in default mode"
+    );
+}

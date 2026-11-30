@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- WebSocket handshakes are refused unless private networks are allowed, closing a DNS-rebinding route past the address check (#33).
+
 ## [0.3.0] - 2026-11-28
 
 ### Added
