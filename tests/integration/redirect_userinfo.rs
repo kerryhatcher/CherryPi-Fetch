@@ -35,6 +35,13 @@ pub async fn userinfo_in_a_redirect_location_is_not_sent() {
     let page = render(&format!("http://127.0.0.1:{}/u", origin.port)).await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
+    // The chain must reach the hop that carries the credentials. Otherwise the
+    // loop below would check nothing.
+    assert!(
+        !origin.hits("/u").is_empty() && !origin.hits("/v").is_empty(),
+        "the redirect chain did not reach /v, so the check below proves nothing: {:?}",
+        origin.requests()
+    );
     for hit in origin.hits("/target") {
         assert!(
             hit.header("authorization").is_none(),

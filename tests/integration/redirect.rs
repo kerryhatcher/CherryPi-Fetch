@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use crate::common::{serve, Reply};
 use cherrypi_fetch::{configure, render_page, set_test_public_origins, RendererConfig};
 
 /// Read a request line and its headers, so the connection can be answered.
@@ -110,7 +111,12 @@ fn base64(data: &[u8]) -> String {
 
 pub async fn a_redirect_to_loopback_is_refused() {
     let (secret_port, secret_hits) = counting_server("LOOPBACK-SECRET");
-    let top_port = redirect_server(&format!("http://127.0.0.1:{secret_port}/secret"));
+    // This server records each request, so the refusals below can be checked
+    // against a request that really reached the redirect.
+    let top = serve("127.0.0.1:0", move |_| {
+        Reply::redirect(&format!("http://127.0.0.1:{secret_port}/secret"))
+    });
+    let top_port = top.port;
     // The top-level port is public; the redirect target is not.
     set_test_public_origins(&[("127.0.0.1", top_port)]);
 
@@ -124,6 +130,11 @@ pub async fn a_redirect_to_loopback_is_refused() {
     let url = url::Url::parse(&format!("http://127.0.0.1:{top_port}/top")).unwrap();
     let page = render_page(url, Duration::from_secs(30)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !top.hits("/top").is_empty(),
+        "the top-level request never reached the redirect, so the refusal proves nothing: {:?}",
+        top.requests()
+    );
     assert_eq!(
         secret_hits.load(Ordering::SeqCst),
         0,
@@ -137,8 +148,15 @@ pub async fn a_redirect_to_loopback_is_refused() {
         base64(html.as_bytes())
     ))
     .unwrap();
-    let _ = render_page(page_url, Duration::from_secs(30)).await;
+    render_page(page_url, Duration::from_secs(30))
+        .await
+        .expect("the page with the image should render");
     tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !top.hits("/img").is_empty(),
+        "the image request never reached the redirect, so the refusal proves nothing: {:?}",
+        top.requests()
+    );
     assert_eq!(
         secret_hits.load(Ordering::SeqCst),
         0,
