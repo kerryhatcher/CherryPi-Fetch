@@ -2406,6 +2406,31 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         assert!(result.is_err(), "a host on 127.0.0.1 must be refused");
     }
 
+    #[tokio::test]
+    async fn blocks_a_host_with_a_public_and_a_private_answer() {
+        // One private answer among public ones is enough to refuse the host.
+        set_test_dns(
+            "mixed-answers.test",
+            vec![vec![
+                "93.184.216.34".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
+            ]],
+        );
+        let url = url::Url::parse("http://mixed-answers.test/").unwrap();
+        let result = check_destination(&url).await;
+        assert!(
+            result.is_err(),
+            "a host with a loopback answer must be refused: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_port_is_refused_even_with_private_networks_allowed() {
+        // `allow_private` skips only the address check; the port check still applies.
+        let err = check_host("127.0.0.1", 25, true).await.unwrap_err();
+        assert!(err.contains("bad port"), "{err}");
+    }
+
     #[test]
     fn bad_ports_are_the_fetch_standards_list() {
         assert!(is_bad_port(25));
