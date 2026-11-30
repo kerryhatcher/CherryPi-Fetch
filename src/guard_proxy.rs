@@ -394,6 +394,23 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn refuses_a_connect_with_no_proxy_authorization_header_with_407() {
+        // The header is absent, not merely empty as in the test above.
+        let proxy = start(settings(false)).await.unwrap();
+        let none = "CONNECT 93.184.216.34:443 HTTP/1.1\r\nHost: 93.184.216.34:443\r\n\r\n";
+        assert!(status_of(&proxy, none).await.starts_with("HTTP/1.1 407"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answers_a_get_without_auth_with_407_not_405() {
+        // Authentication comes before the method check, so an unauthenticated
+        // client never learns which methods the proxy accepts.
+        let proxy = start(settings(false)).await.unwrap();
+        let get = "GET http://93.184.216.34/ HTTP/1.1\r\nHost: 93.184.216.34\r\n\r\n";
+        assert!(status_of(&proxy, get).await.starts_with("HTTP/1.1 407"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn answers_other_methods_with_405_when_authorized() {
         let proxy = start(settings(false)).await.unwrap();
         let auth = basic_auth(&token_of(&proxy));
