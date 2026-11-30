@@ -338,6 +338,9 @@ jobs:
     needs: [verify, binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Same gate as publish: a public release with binaries should wait for
+    # the same reviewers as the crates.io upload.
+    environment: release
     permissions:
       contents: write
     steps:
