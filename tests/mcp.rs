@@ -482,9 +482,11 @@ fn a_cancelled_call_waiting_for_the_renderer_never_renders() {
         }
     });
     let mut server = start_session();
+    // The first render must still be running when the cancel lands, so its
+    // timeout is generous: a loaded runner can take seconds to deliver the cancel.
     let first = server.send_request(
         "tools/call",
-        json!({"name":"fetch_page", "arguments":{"url":format!("{page}held"), "timeout_secs":3}}),
+        json!({"name":"fetch_page", "arguments":{"url":format!("{page}held"), "timeout_secs":15}}),
     );
     held_rx
         .recv_timeout(WAIT)
