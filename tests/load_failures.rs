@@ -64,7 +64,12 @@ async fn classifies_main_document_loads() {
         )
         .await
         .unwrap();
-        assert!(page.text.contains("success"), "{path}: {page:?}");
+        // Each path has its own marker, so a path served by the catch-all
+        // iframe page fails here instead of passing on the shared word.
+        assert!(
+            page.text.contains(&format!("{path} success")),
+            "{path}: {page:?}"
+        );
     }
     // innerText is not a string and the fallback throws: the title survives.
     let page = render_page(
