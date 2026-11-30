@@ -55,8 +55,8 @@ Expand-Archive $archive -DestinationPath .
 
 Keep `libEGL.dll` and `libGLESv2.dll` next to `cherrypi-fetch.exe`.
 
-The Unix archives hold the `cherrypi-fetch` binary, `LICENSE` and `README.md`
-at their root.
+The Unix archives hold the `cherrypi-fetch` binary, `LICENSE`, `README.md` and
+`THIRD_PARTY_LICENSES` at their root.
 
 ## CLI
 
