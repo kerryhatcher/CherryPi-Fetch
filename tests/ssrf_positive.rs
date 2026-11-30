@@ -112,7 +112,7 @@ async fn fetches_private_subresources_when_allowed() {
         "<html><body>hello<img src=\"{secret}\"></body></html>"
     ));
     let _ = render_page(page, Duration::from_secs(30)).await;
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         hits.load(Ordering::SeqCst) >= 1,
         "the private subresource was not fetched even though it was allowed"
@@ -150,7 +150,7 @@ async fn fetches_private_subresources_when_allowed() {
     let page = render_page(worker_page, Duration::from_secs(30))
         .await
         .expect("the worker page should render");
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         page.text.contains("worker-ran"),
         "the worker did not run: {:?}",

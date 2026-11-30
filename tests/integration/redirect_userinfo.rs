@@ -33,7 +33,7 @@ pub async fn userinfo_in_a_redirect_location_is_not_sent() {
     mark_public(&[("127.0.0.1", origin.port)]);
 
     let page = render(&format!("http://127.0.0.1:{}/u", origin.port)).await;
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
     for hit in origin.hits("/target") {
         assert!(

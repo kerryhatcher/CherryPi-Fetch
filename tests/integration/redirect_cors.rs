@@ -38,7 +38,7 @@ pub async fn a_cross_origin_script_fetch_that_redirects_is_refused() {
         .await
         .expect("the page should render");
 
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert!(
         !page.text.contains("CROSS-ORIGIN-SECRET"),
         "the cross-origin redirect target's body reached the page: {page:?}"

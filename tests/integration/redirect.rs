@@ -123,7 +123,7 @@ pub async fn a_redirect_to_loopback_is_refused() {
     // A top-level navigation that redirects to loopback.
     let url = url::Url::parse(&format!("http://127.0.0.1:{top_port}/top")).unwrap();
     let page = render_page(url, Duration::from_secs(30)).await;
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         secret_hits.load(Ordering::SeqCst),
         0,
@@ -138,7 +138,7 @@ pub async fn a_redirect_to_loopback_is_refused() {
     ))
     .unwrap();
     let _ = render_page(page_url, Duration::from_secs(30)).await;
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         secret_hits.load(Ordering::SeqCst),
         0,

@@ -144,7 +144,7 @@ pub async fn blocks_private_and_non_http_destinations() {
     .await
     .expect("the data: page should render");
     assert!(page.text.contains("hello"), "text was: {:?}", page.text);
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         hits.load(Ordering::SeqCst),
         0,
@@ -165,7 +165,7 @@ pub async fn blocks_private_and_non_http_destinations() {
     let page = render_page(worker_page, Duration::from_secs(30))
         .await
         .expect("the worker page should render");
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         page.text.contains("worker-ran"),
         "the worker did not run, so the test would be vacuous: {:?}",
@@ -192,7 +192,7 @@ pub async fn blocks_private_and_non_http_destinations() {
         Duration::from_secs(2),
     )
     .await;
-    thread::sleep(Duration::from_millis(500));
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         flood_hits.load(Ordering::SeqCst),
         0,
