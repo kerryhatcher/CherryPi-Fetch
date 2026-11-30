@@ -528,8 +528,41 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
             (title === 'Certificate error' && query.call(body, '#leave') && query.call(body, '#allow') && query.call(body, '#bytes')) ||\
             (paragraph && paragraph.textContent === 'Servo crashed!' && query.call(body, 'button') && query.call(body, 'pre plaintext'));\
     } catch (_) { error = false; }\
-    return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
+    /*__MARKDOWN__*/return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
 })()";
+
+/// Marks where Markdown mode splices in its converter. It is a comment, so the
+/// text script runs unchanged.
+const MARKDOWN_PLACEHOLDER: &str = "/*__MARKDOWN__*/";
+
+/// The page-side script for each output format.
+struct SnapshotScripts {
+    text: String,
+    markdown: String,
+}
+
+/// Both scripts, built once per process rather than on every sample. A missing
+/// or doubled placeholder would silently change the output format, so the build
+/// refuses it. The unit test calls this too, so the check runs in the tests.
+static SNAPSHOT_SCRIPTS: std::sync::LazyLock<SnapshotScripts> = std::sync::LazyLock::new(|| {
+    assert_eq!(
+        SNAPSHOT_SCRIPT.matches(MARKDOWN_PLACEHOLDER).count(),
+        1,
+        "SNAPSHOT_SCRIPT must contain the Markdown placeholder exactly once"
+    );
+    let converter = format!(
+        "    if (!error) {{ try {{ var markdown = ({}) (body); if (typeof markdown === 'string') text = markdown; }} catch (_) {{}} }} ",
+        include_str!("markdown.js")
+    );
+    SnapshotScripts {
+        text: SNAPSHOT_SCRIPT.replace(MARKDOWN_PLACEHOLDER, ""),
+        markdown: SNAPSHOT_SCRIPT.replace(MARKDOWN_PLACEHOLDER, &converter),
+    }
+});
+
+fn snapshot_scripts() -> &'static SnapshotScripts {
+    &SNAPSHOT_SCRIPTS
+}
 
 /// Output representation of the rendered page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1540,12 +1573,13 @@ fn render_one(
                 snapshot.borrow_mut().pending = true;
                 let generation = snapshot.borrow().generation;
                 let shared = snapshot.clone();
+                let scripts = snapshot_scripts();
                 let script = if job.format == OutputFormat::Markdown {
-                    SNAPSHOT_SCRIPT.replace("return {title: title, text: text, error_page:", &format!("    if (!error) {{ try {{ var markdown = ({}) (body); if (typeof markdown === 'string') text = markdown; }} catch (_) {{}} }} return {{title: title, text: text, error_page:", include_str!("markdown.js")))
+                    &scripts.markdown
                 } else {
-                    SNAPSHOT_SCRIPT.to_string()
+                    &scripts.text
                 };
-                webview.evaluate_javascript(&script, move |result| {
+                webview.evaluate_javascript(script, move |result| {
                     let mut snap = shared.borrow_mut();
                     if snap.generation != generation {
                         return;
@@ -2029,6 +2063,25 @@ mod tests {
 
     // Servo can be started only once per process, so all render scenarios run
     // in one test.
+    #[test]
+    fn markdown_mode_splices_the_converter_into_one_script() {
+        let scripts = snapshot_scripts();
+        assert!(
+            scripts
+                .markdown
+                .contains(include_str!("markdown.js").trim()),
+            "the Markdown script must carry the converter"
+        );
+        assert!(
+            !scripts.text.contains("var markdown"),
+            "text mode must not carry the converter"
+        );
+        assert!(!scripts.markdown.contains(MARKDOWN_PLACEHOLDER));
+        assert!(!scripts.text.contains(MARKDOWN_PLACEHOLDER));
+        // Built once: both calls hand back the same allocation.
+        assert!(std::ptr::eq(scripts, snapshot_scripts()));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn renders_pages() {
         // A proxy in the environment would route Servo's own local requests
