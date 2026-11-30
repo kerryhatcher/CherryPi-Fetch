@@ -2088,7 +2088,15 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
                 edge.text
             );
         }
-        for unwanted in ["hiddenrow", "secret", "data:image", "user:pass", "badspan"] {
+        // The hostile node's `bad` is dropped, so it never runs into the
+        // following sibling.
+        for unwanted in [
+            "hiddenrow",
+            "secret",
+            "data:image",
+            "user:pass",
+            "badlater-sibling",
+        ] {
             assert!(
                 !edge.text.contains(unwanted),
                 "unexpected {unwanted:?}: {:?}",
