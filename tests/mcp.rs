@@ -71,11 +71,17 @@ fn answer(mut stream: TcpStream) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
-/// An address that nothing listens on: the port was free a moment ago.
+/// A URL whose server closes every connection without answering. The listener
+/// stays bound for the life of the process, so no other test's server can be
+/// given the same port.
 fn closed_url() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            drop(stream);
+        }
+    });
     format!("http://{addr}/")
 }
 
