@@ -91,6 +91,24 @@ fn renders_to_json_lines_and_reports_failures() {
 }
 
 #[test]
+fn rejects_max_chars_zero_like_the_mcp_tool() {
+    // The URL is never fetched: the usage error stops the run before any render.
+    let output = cherrypi_fetch()
+        .args(["--json", "--max-chars", "0", "ftp://example.com/"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a usage error exits 1: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "no record for a usage error");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--max-chars"), "{stderr}");
+}
+
+#[test]
 fn blocks_private_addresses_by_default() {
     let url = serve();
 
