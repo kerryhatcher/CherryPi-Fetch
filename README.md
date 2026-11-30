@@ -222,6 +222,9 @@ captured no text, it fails (`ok:false`, exit 1).
   interceptor sees every hop, and a redirect target with userinfo is refused
   too. A top-level redirect to such a URL can still fail to finish within the
   render budget.
+- **`navigator.sendBeacon` never sends.** Beacons are cancelled, even when
+  they come from the live page, so analytics and unload pings are dropped.
+  Failing closed keeps them from reaching a host that the check did not cover.
 - **WebSockets are refused in default mode.** Servo connects a WebSocket itself,
   without the proxy, and resolves the host again, so a rebinding server could
   point the socket at a private address. Each WebSocket handshake is refused
