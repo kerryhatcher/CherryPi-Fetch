@@ -11,19 +11,6 @@ use std::time::Duration;
 
 use cherrypi_fetch::{configure, render_page, shutdown_renderer, RendererConfig};
 
-fn clear_proxy_env() {
-    for name in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        std::env::remove_var(name);
-    }
-}
-
 /// A server that counts every request it receives and answers `secret`.
 fn counting_server() -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -98,7 +85,6 @@ fn data_page(html: &str) -> url::Url {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fetches_private_subresources_when_allowed() {
-    clear_proxy_env();
     configure(RendererConfig {
         user_agent: "ssrf-positive/1.0".into(),
         allow_private_networks: true,

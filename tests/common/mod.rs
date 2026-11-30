@@ -192,19 +192,10 @@ where
     }
 }
 
-/// Configure the renderer for these tests and clear any proxy variables, which
-/// would make the render refuse to start.
+/// Configure the renderer for these tests. The environment is left alone:
+/// `remove_var` races with the C-level `getenv` calls of Servo's threads, and
+/// environment proxies are ignored anyway (see tests/proxy_env.rs).
 pub fn setup() {
-    for name in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        std::env::remove_var(name);
-    }
     configure(RendererConfig {
         user_agent: "redirect-test/1.0".into(),
         allow_private_networks: false,

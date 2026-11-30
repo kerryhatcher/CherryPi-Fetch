@@ -1964,18 +1964,8 @@ mod tests {
     // in one test.
     #[tokio::test(flavor = "multi_thread")]
     async fn renders_pages() {
-        // A proxy in the environment would route Servo's own local requests
-        // through it, so clear it before the first render.
-        for name in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
-            std::env::remove_var(name);
-        }
+        // Environment proxies are ignored (see tests/proxy_env.rs), so the
+        // environment does not need changing here.
         let config = RendererConfig {
             user_agent: "cherrypi-fetch-test/1.0".into(),
             // The local test servers listen on 127.0.0.1.
