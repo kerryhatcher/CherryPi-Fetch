@@ -88,6 +88,9 @@ fn data_page(html: &str) -> url::Url {
 
 pub async fn blocks_private_and_non_http_destinations() {
     crate::common::setup();
+    // Earlier scenarios may have marked origins public; this one must not
+    // depend on the order they ran in.
+    crate::common::mark_public(&[]);
 
     // A non-http top-level scheme is refused before the renderer starts.
     let file = url::Url::parse("file:///etc/hostname").unwrap();
