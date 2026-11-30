@@ -2027,7 +2027,9 @@ mod tests {
         <script>document.getElementById('out').textContent = String.fromCharCode(27);</script>\
         </body></html>";
 
-    /// A page whose same-origin XHR is redirected to a private address.
+    /// A page whose same-origin XHR is redirected to another origin (another
+    /// port on loopback). This test runs with private networks allowed, so the
+    /// address check is off; the refusal here is the origin check.
     const REDIRECT: &str = "<html><head><title>Redirect</title></head><body>\
         <div id=\"out\">before</div>\
         <script>\
@@ -2091,7 +2093,10 @@ mod tests {
                 "Set-Cookie: server=2; Path=/\r\n",
                 cookies,
             ),
-            // Redirects to a private address, which the proxy must refuse.
+            // Redirects to another origin (another port), which the proxy must
+            // refuse. The address check is off in this test, so only the origin
+            // check can refuse it. The per-hop address check has no test of its
+            // own yet.
             "/redirect" => (
                 "302 Found",
                 "text/plain",
@@ -2387,8 +2392,8 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             "an ESC-only page should be incomplete: {page:?}"
         );
 
-        // A same-origin script GET that redirects to a private address is
-        // refused.
+        // A same-origin script GET that redirects to another origin is refused.
+        // This checks the origin rule, not the address rule.
         let page = render_page(serve(REDIRECT), Duration::from_secs(20))
             .await
             .expect("render should succeed");
