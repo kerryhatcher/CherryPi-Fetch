@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - WebSocket handshakes are refused unless private networks are allowed, closing a DNS-rebinding route past the address check (#33).
+- The guard proxy refuses its own address in every loopback or unspecified spelling (`0.0.0.0`, `[::ffff:127.0.0.1]`), not only `127.0.0.1` (#63).
 
 ## [0.3.0] - 2026-11-28
 
