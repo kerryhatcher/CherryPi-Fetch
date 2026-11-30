@@ -581,10 +581,41 @@ enum Lifecycle {
     Running(RenderThread),
     /// [`shutdown_renderer`] was called. Servo cannot start again.
     ShutDown,
+    /// The render thread ended without [`shutdown_renderer`], which means it
+    /// panicked. Servo cannot start again in this process, so the message says
+    /// to restart.
+    Failed(String),
 }
+
+/// What a render reports once the render thread has died.
+const RENDERER_STOPPED: &str =
+    "the Servo render thread stopped unexpectedly; restart cherrypi-fetch to render again";
 
 static RENDERER: Mutex<Lifecycle> = Mutex::new(Lifecycle::NotStarted);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the render thread has died, so no later render can succeed in this
+/// process. A caller such as the MCP server can use this to stop and be restarted.
+pub fn renderer_is_failed() -> bool {
+    match RENDERER.lock() {
+        Ok(guard) => match &*guard {
+            Lifecycle::Failed(_) => true,
+            Lifecycle::Running(thread) => thread.handle.is_finished(),
+            Lifecycle::NotStarted | Lifecycle::ShutDown => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Record that the render thread died during a render. Only a running renderer
+/// changes: one that was shut down stays shut down.
+fn mark_renderer_failed() {
+    if let Ok(mut guard) = RENDERER.lock() {
+        if matches!(&*guard, Lifecycle::Running(_)) {
+            *guard = Lifecycle::Failed(RENDERER_STOPPED.to_string());
+        }
+    }
+}
 
 /// Render `url` in Servo and return its title and text. The page is loaded
 /// fresh every call. Errors cover startup failures, a page that never produced
@@ -640,16 +671,22 @@ pub async fn render_page_with_format(
         started: Some(started),
         reply,
     })
-    .map_err(|_| RenderError::Failed("Servo render thread is not running".to_string()))?;
+    .map_err(|_| {
+        mark_renderer_failed();
+        RenderError::Failed(RENDERER_STOPPED.to_string())
+    })?;
     // Do not retain a sender while waiting: shutdown must be able to close the queue.
     drop(jobs);
     let started_at = match start.await {
         Ok(started_at) => started_at,
         Err(_) => {
-            return result
-                .await
-                .unwrap_or_else(|_| Err("Servo render thread is not running".into()))
-                .map_err(RenderError::Failed);
+            return match result.await {
+                Ok(outcome) => outcome.map_err(RenderError::Failed),
+                Err(_) => {
+                    mark_renderer_failed();
+                    Err(RenderError::Failed(RENDERER_STOPPED.to_string()))
+                }
+            };
         }
     };
     tokio::time::timeout_at(
@@ -658,7 +695,11 @@ pub async fn render_page_with_format(
     )
     .await
     .map_err(|_| RenderError::Failed("render did not finish in time".into()))?
-    .map_err(|_| RenderError::Failed("Servo render thread is not running".into()))?
+    .map_err(|_| {
+        // The reply was dropped unanswered, so the render thread died mid-render.
+        mark_renderer_failed();
+        RenderError::Failed(RENDERER_STOPPED.to_string())
+    })?
     .map_err(RenderError::Failed)
 }
 
@@ -681,10 +722,17 @@ fn renderer() -> Result<mpsc::Sender<Job>, String> {
     let mut guard = RENDERER
         .lock()
         .map_err(|_| "render state poisoned".to_string())?;
+    if let Lifecycle::Running(thread) = &*guard {
+        if !thread.handle.is_finished() {
+            return Ok(thread.jobs.clone());
+        }
+        // The thread ended without shutdown_renderer, so it panicked.
+        *guard = Lifecycle::Failed(RENDERER_STOPPED.to_string());
+    }
     match &*guard {
-        Lifecycle::Running(thread) => return Ok(thread.jobs.clone()),
+        Lifecycle::Failed(message) => return Err(message.clone()),
         Lifecycle::ShutDown => return Err("the renderer has been shut down".to_string()),
-        Lifecycle::NotStarted => {}
+        Lifecycle::NotStarted | Lifecycle::Running(_) => {}
     }
     let (jobs, rx) = mpsc::channel::<Job>();
     let handle = thread::Builder::new()
@@ -798,7 +846,13 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             continue;
         }
         let started_at = Instant::now();
-        let _ = job.started.take().unwrap().send(started_at);
+        if let Some(started) = job.started.take() {
+            let _ = started.send(started_at);
+        }
+        #[cfg(feature = "__test-hooks")]
+        if TEST_PANIC_NEXT_RENDER.swap(false, Ordering::SeqCst) {
+            panic!("test-induced render thread panic");
+        }
         let result = render_one(&servo, &context, &job, started_at);
         let _ = job.reply.send(result);
     }
@@ -1638,19 +1692,32 @@ fn render_one(
         })
     })();
     cancel_pending(&mut proxy, &delegate);
-    assert!(
-        delegate.held.borrow().is_empty()
-            && proxy.checking.is_empty()
-            && proxy.in_flight.is_empty()
-            && proxy.tasks.is_empty(),
-        "render cleanup left pending loads or tasks"
-    );
+    // A panic here would unwind the render thread and take Servo down with it,
+    // so report the leftover state and keep the thread alive.
+    let clean = delegate.held.borrow().is_empty()
+        && proxy.checking.is_empty()
+        && proxy.in_flight.is_empty()
+        && proxy.tasks.is_empty();
+    debug_assert!(clean, "render cleanup left pending loads or tasks");
+    if !clean {
+        tracing::error!("render cleanup left pending loads or tasks");
+    }
     result
 }
 
 #[cfg(feature = "__test-hooks")]
 static TEST_FAIL_WITH_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "__test-hooks")]
+static TEST_PANIC_NEXT_RENDER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the next render's render thread panic, after the render has started.
+/// A test hook behind the non-default `__test-hooks` feature.
+#[cfg(feature = "__test-hooks")]
+pub fn test_panic_next_render() {
+    TEST_PANIC_NEXT_RENDER.store(true, Ordering::SeqCst);
+}
 #[cfg(feature = "__test-hooks")]
 static TEST_LOAD_CANCELS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "__test-hooks")]

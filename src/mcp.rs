@@ -17,7 +17,7 @@ use rmcp::{ErrorData, ServerHandler};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 const TOOL_NAME: &str = "fetch_page";
 const DEFAULT_MAX_CHARS: usize = 40_000;
@@ -25,6 +25,12 @@ const MAX_CHARS_LIMIT: u64 = 200_000;
 /// How long to wait for the MCP service to stop after a signal. rmcp cannot
 /// interrupt a blocking read of stdin, so the service may keep waiting on it.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long a failed call's error response gets to reach the client before the
+/// server stops because its renderer died.
+const RESPONSE_GRACE: Duration = Duration::from_millis(200);
+/// Why the server exits when its renderer dies. It exits non-zero, so an MCP
+/// client that restarts failed servers starts a fresh one.
+const RENDERER_DOWN: &str = "the renderer stopped; restart the server to render again";
 
 const TOOL_DESCRIPTION: &str = "Render a web page in Servo, a real browser engine, and return \
     its title and visible text. Use it when the page needs JavaScript: a single-page app, or a \
@@ -66,6 +72,9 @@ struct FetchServer {
     /// Held for the length of one render. `serve_stdio` also looks at it, to
     /// say when a shutdown has to wait for a render.
     render_lock: Arc<Mutex<()>>,
+    /// Signalled when the render thread has died. Servo cannot start again in
+    /// this process, so `serve_stdio` stops the server for a restart.
+    renderer_down: Arc<Notify>,
 }
 
 impl ServerHandler for FetchServer {
@@ -142,7 +151,12 @@ impl FetchServer {
         drop(_render);
         match rendered {
             Ok(page) => success(response_url, page, request.max_chars, elapsed_ms),
-            Err(e) => tool_error(format!("render failed: {e}")),
+            Err(e) => {
+                if cherrypi_fetch::renderer_is_failed() {
+                    self.renderer_down.notify_one();
+                }
+                tool_error(format!("render failed: {e}"))
+            }
         }
     }
 }
@@ -312,6 +326,7 @@ pub async fn serve_stdio(allow_private: bool) -> ! {
     }
     let server = FetchServer::default();
     let busy = server.render_lock.clone();
+    let renderer_down = server.renderer_down.clone();
     let service = match server.serve(stdio()).await {
         Ok(service) => service,
         Err(e) => {
@@ -331,6 +346,14 @@ pub async fn serve_stdio(allow_private: bool) -> ! {
                 Ok(joined) => flatten_join(joined),
                 Err(_) => Ok(()),
             }
+        }
+        () = renderer_down.notified() => {
+            // The failed call's error is written after its handler returns. Give
+            // that write a moment before the service stops.
+            tokio::time::sleep(RESPONSE_GRACE).await;
+            cancel.cancel();
+            let _ = tokio::time::timeout(STOP_GRACE, &mut quit).await;
+            Err(RENDERER_DOWN.to_string())
         }
     };
 
