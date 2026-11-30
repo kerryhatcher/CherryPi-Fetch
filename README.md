@@ -208,16 +208,20 @@ captured no text, it fails (`ok:false`, exit 1).
   browser, because the proxy keeps the 8-second synchronous XHR deadline; see
   [issue #19](https://github.com/kerryhatcher/CherryPi-Fetch/issues/19). A
   script fetch that starts out cross-origin and redirects is left to Servo,
-  which applies CORS. Pages that send `Referrer-Policy: no-referrer` get no
+  which applies CORS. If such a fetch redirects back to the page's own origin,
+  that hop is a same-origin GET, so this crate fetches it itself and Servo's
+  CORS check does not run for it. The response is same-origin data, so the
+  impact is small. Pages that send `Referrer-Policy: no-referrer` get no
   such timeout: their script requests are not recognised as same-origin, so
   they are left to Servo.
 - **URL userinfo (`user:pass@`) is handled by entry point.** The CLI and
   `render_page` strip it from the input URL before Servo sees it. A load
   whose URL still carries it (for example a subresource the page names) is
   refused. The proxied script-GET chain strips it from each redirect target.
-  For redirects Servo follows itself, the interceptor sees only the original
-  URL, so this check does not cover their targets. A top-level redirect to a
-  URL with userinfo can fail to finish within the render budget.
+  Servo runs its fetch steps again for each redirect it follows itself, so the
+  interceptor sees every hop, and a redirect target with userinfo is refused
+  too. A top-level redirect to such a URL can still fail to finish within the
+  render budget.
 - **WebSockets are refused in default mode.** Servo connects a WebSocket itself,
   without the proxy, and resolves the host again, so a rebinding server could
   point the socket at a private address. Each WebSocket handshake is refused
