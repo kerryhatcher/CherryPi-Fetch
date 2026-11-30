@@ -307,6 +307,11 @@ fn serves_tools_list_and_fetches_a_page_over_stdio() {
     assert_eq!(tools.len(), 1, "{listed}");
     let tool = &tools[0];
     assert_eq!(tool["name"], "fetch_page");
+    let description = tool["description"].as_str().expect("tool description");
+    assert!(
+        description.contains("untrusted page content"),
+        "the description must warn that page text is untrusted: {description}"
+    );
     assert!(
         tool["inputSchema"]["properties"]["url"].is_object(),
         "{tool}"
