@@ -2270,7 +2270,7 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         })
         .await
         .expect("first render request was not observed");
-        let (polled, first_poll) = tokio::sync::oneshot::channel();
+        let (polled, first_poll) = tokio::sync::oneshot::channel::<()>();
         let second = tokio::spawn(async move {
             let mut render = Box::pin(render_page(
                 serve("<html><body>second</body></html>"),
@@ -2281,10 +2281,10 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
                 std::task::Poll::Ready(())
             })
             .await;
-            let _ = polled.send(Instant::now());
+            let _ = polled.send(());
             render.await
         });
-        let queued_at = first_poll.await.expect("second render was not polled");
+        first_poll.await.expect("second render was not polled");
         tokio::time::sleep(Duration::from_secs(2) + REPLY_SLACK + Duration::from_secs(1)).await;
         assert!(
             !first.is_finished(),
@@ -2292,7 +2292,6 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         );
         assert!(!second.is_finished(), "queued render completed too early");
         assert!(first.await.unwrap().is_ok());
-        assert!(queued_at.elapsed() > Duration::from_secs(2) + REPLY_SLACK);
         let second = second
             .await
             .expect("queued render task failed")
