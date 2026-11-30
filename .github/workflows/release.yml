@@ -432,6 +432,10 @@ jobs:
         if: steps.check.outputs.published == 'false'
         with:
           shared-key: publish
+          # This job holds id-token: write, so it should not restore a cache:
+          # restored bytes are untrusted input. A cache saved by a tag run is
+          # scoped to that tag, so no later release could read it anyway.
+          cache: "false"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.check.outputs.published == 'false'
         id: auth
