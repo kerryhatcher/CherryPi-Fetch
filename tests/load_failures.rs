@@ -79,11 +79,13 @@ async fn classifies_main_document_loads() {
     .await
     .unwrap();
     assert_eq!(page.title, "fallback success", "{page:?}");
-    for value in ["data:text/html,<p>data success</p>"] {
-        assert!(render_page(value.parse().unwrap(), Duration::from_secs(10))
-            .await
-            .is_ok());
-    }
+    let data = render_page(
+        "data:text/html,<p>data success</p>".parse().unwrap(),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(data.text.contains("data success"), "{data:?}");
     // A local TLS server presents an untrusted self-signed certificate.
     let tls_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let tls_addr = tls_listener.local_addr().unwrap();
