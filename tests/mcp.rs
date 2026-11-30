@@ -385,6 +385,9 @@ fn loopback_is_blocked_by_default_and_allowed_with_flag() {
     let mut blocked = start_session_with(false);
     let result = call_fetch(&mut blocked, json!({"url": url}));
     assert_eq!(result["isError"], true, "{result}");
+    // Refused for its address, not for some other failure such as a Servo start error.
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("non-public"), "{text}");
     assert_eq!(blocked.finish().code(), Some(0));
 
     let mut allowed = start_session_with(true);
