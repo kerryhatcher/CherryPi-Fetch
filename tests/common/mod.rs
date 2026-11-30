@@ -2,8 +2,9 @@
 //! server records every request it answers, so a test can check what a
 //! redirect hop actually sent.
 //!
-//! Every redirect test is its own test binary: the renderer runs Servo once
-//! per process and cannot start again after `shutdown_renderer`.
+//! The redirect tests are scenarios of the single `integration` test binary,
+//! which shares one renderer: Servo runs once per process and cannot start
+//! again after `shutdown_renderer`.
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader, Write};
