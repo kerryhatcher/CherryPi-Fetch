@@ -30,6 +30,7 @@ mod redirect_taint;
 mod redirect_userinfo;
 mod redirect_xhr;
 mod ssrf;
+mod userinfo_top_level;
 
 /// Run one scenario in its own task, and record its name if it panicked.
 macro_rules! scenario {
@@ -95,6 +96,7 @@ async fn render_scenarios() {
     );
     scenario!(failed, ssrf::blocks_private_and_non_http_destinations);
     scenario!(failed, ssrf::websocket_handshake_is_refused_in_default_mode);
+    scenario!(failed, userinfo_top_level::top_level_userinfo_is_not_sent);
     cherrypi_fetch::shutdown_renderer();
     assert!(
         failed.is_empty(),

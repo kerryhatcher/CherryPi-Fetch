@@ -2672,6 +2672,26 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
     }
 
     #[test]
+    fn strips_username_password_and_both() {
+        for (raw, expected) in [
+            (
+                "http://user:pass@example.com/a?b#c",
+                "http://example.com/a?b#c",
+            ),
+            ("http://user@example.com/", "http://example.com/"),
+            ("http://:pass@example.com/", "http://example.com/"),
+            (
+                "https://u:p@example.com:8443/x",
+                "https://example.com:8443/x",
+            ),
+            ("http://example.com/plain", "http://example.com/plain"),
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert_eq!(strip_userinfo(url).as_str(), expected, "for {raw}");
+        }
+    }
+
+    #[test]
     fn bad_ports_are_the_fetch_standards_list() {
         assert!(is_bad_port(25));
         assert!(is_bad_port(6000));
