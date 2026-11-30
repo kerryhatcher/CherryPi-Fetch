@@ -40,8 +40,8 @@ use std::time::{Duration, Instant};
 use content_security_policy::Destination;
 use dpi::PhysicalSize;
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_ENCODING, CONNECTION, COOKIE, REFERER, SET_COOKIE, UPGRADE,
-    USER_AGENT as UA_HEADER,
+    HeaderMap, HeaderValue, ACCEPT, ACCEPT_ENCODING, CONNECTION, COOKIE, REFERER, SET_COOKIE,
+    UPGRADE, USER_AGENT as UA_HEADER,
 };
 use servo::{
     CookieSource, EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
@@ -912,6 +912,22 @@ fn is_websocket_handshake(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
+/// Whether a request asks for an event stream, as `EventSource` does with
+/// `Accept: text/event-stream`. The media type is compared case-insensitively,
+/// ignoring any parameters.
+fn is_event_stream(headers: &HeaderMap) -> bool {
+    headers.get_all(ACCEPT).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value.split(',').any(|range| {
+                range
+                    .split(';')
+                    .next()
+                    .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+            })
+        })
+    })
+}
+
 /// A response fetched on the page's behalf.
 struct ProxiedResponse {
     url: url::Url,
@@ -1114,12 +1130,14 @@ impl Proxy {
     /// drop the load and let Servo make it.
     fn dispatch(&mut self, load: WebResourceLoad) {
         let request = &load.request;
+        // An event stream never ends, and the proxy reads a whole body before it
+        // returns, so the stream would be cut off. Servo streams it itself.
         let proxied = should_proxy(
             request.destination,
             request.method.as_str(),
             request.url.as_url(),
             request.referrer_url.as_ref().map(|u| u.as_url()),
-        );
+        ) && !is_event_stream(&request.headers);
         if proxied {
             self.start(load);
         } else {
@@ -2440,6 +2458,21 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         strip_hop_by_hop(&mut headers);
         let kept: Vec<&str> = headers.keys().map(|name| name.as_str()).collect();
         assert_eq!(kept, ["content-type"]);
+    }
+
+    #[test]
+    fn recognises_event_stream_requests_only() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_event_stream(&headers));
+        headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
+        assert!(!is_event_stream(&headers));
+        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+        assert!(is_event_stream(&headers));
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/json, Text/Event-Stream; q=0.9"),
+        );
+        assert!(is_event_stream(&headers));
     }
 
     #[test]

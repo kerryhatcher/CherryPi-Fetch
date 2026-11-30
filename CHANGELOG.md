@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebSocket handshakes are refused unless private networks are allowed, closing a DNS-rebinding route past the address check (#33).
 - The guard proxy refuses its own address in every loopback or unspecified spelling (`0.0.0.0`, `[::ffff:127.0.0.1]`), not only `127.0.0.1` (#63).
 - Proxied responses drop every RFC 9110 hop-by-hop header, including those named by `Connection` (#44).
+- Same-origin `EventSource` streams are left to Servo instead of being buffered by the proxy, so events arrive as they are sent (#35).
 
 ## [0.3.0] - 2026-11-28
 
