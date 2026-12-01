@@ -2145,18 +2145,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn renders_pages() {
-        // A proxy in the environment would route Servo's own local requests
-        // through it, so clear it before the first render.
-        for name in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
-            std::env::remove_var(name);
-        }
+        // Environment proxies are ignored (see tests/proxy_env.rs), so the
+        // environment does not need changing here.
         let config = RendererConfig {
             user_agent: "cherrypi-fetch-test/1.0".into(),
             // The local test servers listen on 127.0.0.1.
@@ -2279,7 +2269,15 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
                 edge.text
             );
         }
-        for unwanted in ["hiddenrow", "secret", "data:image", "user:pass", "badspan"] {
+        // The hostile node's `bad` is dropped, so it never runs into the
+        // following sibling.
+        for unwanted in [
+            "hiddenrow",
+            "secret",
+            "data:image",
+            "user:pass",
+            "badlater-sibling",
+        ] {
             assert!(
                 !edge.text.contains(unwanted),
                 "unexpected {unwanted:?}: {:?}",
@@ -2461,7 +2459,7 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         })
         .await
         .expect("first render request was not observed");
-        let (polled, first_poll) = tokio::sync::oneshot::channel();
+        let (polled, first_poll) = tokio::sync::oneshot::channel::<()>();
         let second = tokio::spawn(async move {
             let mut render = Box::pin(render_page(
                 serve("<html><body>second</body></html>"),
@@ -2472,10 +2470,10 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
                 std::task::Poll::Ready(())
             })
             .await;
-            let _ = polled.send(Instant::now());
+            let _ = polled.send(());
             render.await
         });
-        let queued_at = first_poll.await.expect("second render was not polled");
+        first_poll.await.expect("second render was not polled");
         tokio::time::sleep(Duration::from_secs(2) + REPLY_SLACK + Duration::from_secs(1)).await;
         assert!(
             !first.is_finished(),
@@ -2483,7 +2481,6 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         );
         assert!(!second.is_finished(), "queued render completed too early");
         assert!(first.await.unwrap().is_ok());
-        assert!(queued_at.elapsed() > Duration::from_secs(2) + REPLY_SLACK);
         let second = second
             .await
             .expect("queued render task failed")
@@ -2642,6 +2639,31 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         let url = url::Url::parse("http://evil.test/").unwrap();
         let result = check_destination(&url).await;
         assert!(result.is_err(), "a host on 127.0.0.1 must be refused");
+    }
+
+    #[tokio::test]
+    async fn blocks_a_host_with_a_public_and_a_private_answer() {
+        // One private answer among public ones is enough to refuse the host.
+        set_test_dns(
+            "mixed-answers.test",
+            vec![vec![
+                "93.184.216.34".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
+            ]],
+        );
+        let url = url::Url::parse("http://mixed-answers.test/").unwrap();
+        let result = check_destination(&url).await;
+        assert!(
+            result.is_err(),
+            "a host with a loopback answer must be refused: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_port_is_refused_even_with_private_networks_allowed() {
+        // `allow_private` skips only the address check; the port check still applies.
+        let err = check_host("127.0.0.1", 25, true).await.unwrap_err();
+        assert!(err.contains("bad port"), "{err}");
     }
 
     #[test]

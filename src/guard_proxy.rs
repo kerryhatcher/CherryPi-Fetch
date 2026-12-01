@@ -401,6 +401,23 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn refuses_a_connect_with_no_proxy_authorization_header_with_407() {
+        // The header is absent, not merely empty as in the test above.
+        let proxy = start(settings(false)).await.unwrap();
+        let none = "CONNECT 93.184.216.34:443 HTTP/1.1\r\nHost: 93.184.216.34:443\r\n\r\n";
+        assert!(status_of(&proxy, none).await.starts_with("HTTP/1.1 407"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answers_a_get_without_auth_with_407_not_405() {
+        // Authentication comes before the method check, so an unauthenticated
+        // client never learns which methods the proxy accepts.
+        let proxy = start(settings(false)).await.unwrap();
+        let get = "GET http://93.184.216.34/ HTTP/1.1\r\nHost: 93.184.216.34\r\n\r\n";
+        assert!(status_of(&proxy, get).await.starts_with("HTTP/1.1 407"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn answers_other_methods_with_405_when_authorized() {
         let proxy = start(settings(false)).await.unwrap();
         let auth = basic_auth(&token_of(&proxy));
@@ -462,17 +479,19 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn resolves_once_and_connects_only_to_the_checked_address() {
-        // The first answer is public and passes the check; a second answer
-        // would be loopback, where the echo server listens. The proxy must
-        // not ask DNS again, and must not reach loopback.
+        // The host is marked public through the test hook, so its first answer,
+        // the loopback echo server, is accepted without a real public address
+        // being contacted. The second answer is private: a proxy that asked DNS
+        // again would refuse it, so nothing leaves the machine either way.
         let (port, hits) = echo_server().await;
         set_test_dns(
             "rebind-guard.test",
             vec![
-                vec![PUBLIC.parse().unwrap()],
-                vec!["127.0.0.1".parse().unwrap()],
+                vec![Ipv4Addr::LOCALHOST.into()],
+                vec!["10.0.0.1".parse().unwrap()],
             ],
         );
+        crate::set_test_public_origins(&[("rebind-guard.test", port)]);
         let proxy = start(settings(false)).await.unwrap();
         let auth = basic_auth(&token_of(&proxy));
         let _ = status_of(
@@ -481,11 +500,15 @@ mod tests {
         )
         .await;
         assert_eq!(crate::test_lookup_count("rebind-guard.test"), 1);
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            0,
-            "the proxy connected to loopback after a rebind"
-        );
+        // The echo server counts the accept on its own task, so wait for it.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hits.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the proxy did not connect to the checked address");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "connected more than once");
     }
 
     #[tokio::test(flavor = "multi_thread")]

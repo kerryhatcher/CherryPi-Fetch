@@ -15,19 +15,6 @@ use std::time::Duration;
 
 use cherrypi_fetch::{configure, render_page, set_test_public_origins, RendererConfig};
 
-fn clear_proxy_env() {
-    for name in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        std::env::remove_var(name);
-    }
-}
-
 /// Read a request line and its headers, so the connection can be answered.
 fn drain_request(stream: &mut TcpStream) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -122,7 +109,6 @@ fn base64(data: &[u8]) -> String {
 }
 
 pub async fn a_redirect_to_loopback_is_refused() {
-    clear_proxy_env();
     let (secret_port, secret_hits) = counting_server("LOOPBACK-SECRET");
     let top_port = redirect_server(&format!("http://127.0.0.1:{secret_port}/secret"));
     // The top-level port is public; the redirect target is not.
@@ -137,7 +123,7 @@ pub async fn a_redirect_to_loopback_is_refused() {
     // A top-level navigation that redirects to loopback.
     let url = url::Url::parse(&format!("http://127.0.0.1:{top_port}/top")).unwrap();
     let page = render_page(url, Duration::from_secs(30)).await;
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         secret_hits.load(Ordering::SeqCst),
         0,
@@ -152,7 +138,7 @@ pub async fn a_redirect_to_loopback_is_refused() {
     ))
     .unwrap();
     let _ = render_page(page_url, Duration::from_secs(30)).await;
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         secret_hits.load(Ordering::SeqCst),
         0,

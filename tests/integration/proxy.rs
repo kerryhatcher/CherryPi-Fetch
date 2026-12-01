@@ -1,7 +1,8 @@
 //! Servo's own connections go through the checking proxy. A plain-http page is
 //! tunnelled with CONNECT and checked there, so the proxy's tunnel counter moves.
 //!
-//! Its own test binary: the renderer runs Servo once per process.
+//! A scenario of the `integration` test binary, which shares one renderer: the
+//! renderer runs Servo once per process (see `main.rs`).
 
 use cherrypi_fetch::{proxied_tunnel_count, RenderedPage};
 

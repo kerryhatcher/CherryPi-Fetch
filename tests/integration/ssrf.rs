@@ -72,10 +72,26 @@ const PNG: &[u8] = &[
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
-fn write_png() -> std::path::PathBuf {
+/// A PNG in the temp directory, removed when the guard is dropped.
+struct TempPng(std::path::PathBuf);
+
+impl std::ops::Deref for TempPng {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempPng {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_png() -> TempPng {
     let path = std::env::temp_dir().join(format!("cherrypi-fetch-test-{}.png", std::process::id()));
     std::fs::write(&path, PNG).unwrap();
-    path
+    TempPng(path)
 }
 
 fn data_page(html: &str) -> url::Url {
@@ -88,6 +104,9 @@ fn data_page(html: &str) -> url::Url {
 
 pub async fn blocks_private_and_non_http_destinations() {
     crate::common::setup();
+    // Earlier scenarios may have marked origins public; this one must not
+    // depend on the order they ran in.
+    crate::common::mark_public(&[]);
 
     // A non-http top-level scheme is refused before the renderer starts.
     let file = url::Url::parse("file:///etc/hostname").unwrap();
@@ -125,7 +144,7 @@ pub async fn blocks_private_and_non_http_destinations() {
     .await
     .expect("the data: page should render");
     assert!(page.text.contains("hello"), "text was: {:?}", page.text);
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         hits.load(Ordering::SeqCst),
         0,
@@ -146,7 +165,7 @@ pub async fn blocks_private_and_non_http_destinations() {
     let page = render_page(worker_page, Duration::from_secs(30))
         .await
         .expect("the worker page should render");
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         page.text.contains("worker-ran"),
         "the worker did not run, so the test would be vacuous: {:?}",
@@ -173,7 +192,7 @@ pub async fn blocks_private_and_non_http_destinations() {
         Duration::from_secs(2),
     )
     .await;
-    thread::sleep(Duration::from_millis(500));
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         flood_hits.load(Ordering::SeqCst),
         0,

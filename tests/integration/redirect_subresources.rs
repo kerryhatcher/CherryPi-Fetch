@@ -3,7 +3,8 @@
 //! is marked public through the test hook, so the only thing under test is that
 //! the redirected responses are delivered and applied.
 //!
-//! Its own test binary: the renderer runs Servo once per process.
+//! A scenario of the `integration` test binary, which shares one renderer: the
+//! renderer runs Servo once per process (see `main.rs`).
 
 use crate::common::Reply;
 use cherrypi_fetch::RenderedPage;

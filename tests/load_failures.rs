@@ -64,7 +64,12 @@ async fn classifies_main_document_loads() {
         )
         .await
         .unwrap();
-        assert!(page.text.contains("success"), "{path}: {page:?}");
+        // Each path has its own marker, so a path served by the catch-all
+        // iframe page fails here instead of passing on the shared word.
+        assert!(
+            page.text.contains(&format!("{path} success")),
+            "{path}: {page:?}"
+        );
     }
     // innerText is not a string and the fallback throws: the title survives.
     let page = render_page(
@@ -74,11 +79,13 @@ async fn classifies_main_document_loads() {
     .await
     .unwrap();
     assert_eq!(page.title, "fallback success", "{page:?}");
-    for value in ["data:text/html,<p>data success</p>"] {
-        assert!(render_page(value.parse().unwrap(), Duration::from_secs(10))
-            .await
-            .is_ok());
-    }
+    let data = render_page(
+        "data:text/html,<p>data success</p>".parse().unwrap(),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(data.text.contains("data success"), "{data:?}");
     // A local TLS server presents an untrusted self-signed certificate.
     let tls_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let tls_addr = tls_listener.local_addr().unwrap();

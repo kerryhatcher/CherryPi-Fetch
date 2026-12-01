@@ -72,7 +72,9 @@ function el(tag, attrs = {}, kids = []) {
     },
   };
   for (const kid of kids) {
-    kid.parentElement = node.tagName.toLowerCase() === 'body' ? null : node;
+    // Children of body have body as their parent, as in a browser; only the
+    // root of the tree has a null parentElement.
+    kid.parentElement = node;
     kid.parentNode = node;
     node.childNodes.push(kid);
   }
@@ -82,10 +84,21 @@ function el(tag, attrs = {}, kids = []) {
 const body = (...kids) => el('body', {}, kids);
 
 globalThis.document = { baseURI: 'https://example.com/dir/page' };
-globalThis.getComputedStyle = (node) => ({
-  display: node._style.display || 'block',
-  visibility: node._style.visibility || 'visible',
-});
+globalThis.getComputedStyle = (node) => {
+  // visibility is inherited: the nearest element that sets it decides, as in
+  // a browser. display is not inherited, so it is read from the node alone.
+  let visibility = 'visible';
+  for (let n = node; n; n = n.parentElement) {
+    if (n._style && n._style.visibility) {
+      visibility = n._style.visibility;
+      break;
+    }
+  }
+  return {
+    display: node._style.display || 'block',
+    visibility,
+  };
+};
 
 const renderMarkdown = new Function(`return ${source}`)();
 
@@ -212,6 +225,18 @@ for (const [start, label] of [
   );
   checkIncludes(`ol with ${label} numbers from 1`, rendered, '1. only');
 }
+
+// Text directly under body is visible; its parentElement is body, not null.
+checkIncludes('text directly under body renders', renderMarkdown(body(text('loose'))), 'loose');
+
+// visibility is inherited, so a hidden parent hides its text, and a child
+// that sets visibility:visible shows again, as in a browser.
+check('hidden parent hides inherited text',
+  renderMarkdown(body(el('div', { style: 'visibility:hidden' }, [el('p', {}, [text('ghost')])]))).includes('ghost'),
+  false);
+check('visible child of a hidden parent shows',
+  renderMarkdown(body(el('div', { style: 'visibility:hidden' }, [el('span', { style: 'visibility:visible' }, [text('shown')])]))).includes('shown'),
+  true);
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);

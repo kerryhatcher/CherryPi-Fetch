@@ -11,19 +11,6 @@ use std::time::Duration;
 
 use cherrypi_fetch::{configure, render_page, shutdown_renderer, RendererConfig};
 
-fn clear_proxy_env() {
-    for name in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        std::env::remove_var(name);
-    }
-}
-
 /// A server that counts every request it receives and answers `secret`.
 fn counting_server() -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -82,10 +69,26 @@ const PNG: &[u8] = &[
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
-fn write_png() -> std::path::PathBuf {
+/// A PNG in the temp directory, removed when the guard is dropped.
+struct TempPng(std::path::PathBuf);
+
+impl std::ops::Deref for TempPng {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempPng {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_png() -> TempPng {
     let path = std::env::temp_dir().join(format!("cherrypi-fetch-test-{}.png", std::process::id()));
     std::fs::write(&path, PNG).unwrap();
-    path
+    TempPng(path)
 }
 
 fn data_page(html: &str) -> url::Url {
@@ -98,7 +101,6 @@ fn data_page(html: &str) -> url::Url {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fetches_private_subresources_when_allowed() {
-    clear_proxy_env();
     configure(RendererConfig {
         user_agent: "ssrf-positive/1.0".into(),
         allow_private_networks: true,
@@ -110,7 +112,7 @@ async fn fetches_private_subresources_when_allowed() {
         "<html><body>hello<img src=\"{secret}\"></body></html>"
     ));
     let _ = render_page(page, Duration::from_secs(30)).await;
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         hits.load(Ordering::SeqCst) >= 1,
         "the private subresource was not fetched even though it was allowed"
@@ -148,7 +150,7 @@ async fn fetches_private_subresources_when_allowed() {
     let page = render_page(worker_page, Duration::from_secs(30))
         .await
         .expect("the worker page should render");
-    thread::sleep(Duration::from_millis(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         page.text.contains("worker-ran"),
         "the worker did not run: {:?}",

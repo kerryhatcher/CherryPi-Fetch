@@ -71,11 +71,17 @@ fn answer(mut stream: TcpStream) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
-/// An address that nothing listens on: the port was free a moment ago.
+/// A URL whose server closes every connection without answering. The listener
+/// stays bound for the life of the process, so no other test's server can be
+/// given the same port.
 fn closed_url() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            drop(stream);
+        }
+    });
     format!("http://{addr}/")
 }
 
@@ -379,6 +385,9 @@ fn loopback_is_blocked_by_default_and_allowed_with_flag() {
     let mut blocked = start_session_with(false);
     let result = call_fetch(&mut blocked, json!({"url": url}));
     assert_eq!(result["isError"], true, "{result}");
+    // Refused for its address, not for some other failure such as a Servo start error.
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("non-public"), "{text}");
     assert_eq!(blocked.finish().code(), Some(0));
 
     let mut allowed = start_session_with(true);
@@ -473,9 +482,11 @@ fn a_cancelled_call_waiting_for_the_renderer_never_renders() {
         }
     });
     let mut server = start_session();
+    // The first render must still be running when the cancel lands, so its
+    // timeout is generous: a loaded runner can take seconds to deliver the cancel.
     let first = server.send_request(
         "tools/call",
-        json!({"name":"fetch_page", "arguments":{"url":format!("{page}held"), "timeout_secs":3}}),
+        json!({"name":"fetch_page", "arguments":{"url":format!("{page}held"), "timeout_secs":15}}),
     );
     held_rx
         .recv_timeout(WAIT)
