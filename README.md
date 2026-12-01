@@ -218,12 +218,12 @@ captured no text, it fails (`ok:false`, exit 1).
   For redirects Servo follows itself, the interceptor sees only the original
   URL, so this check does not cover their targets. A top-level redirect to a
   URL with userinfo can fail to finish within the render budget.
-- **The WebSocket connection is the one place DNS rebinding remains.** Servo
-  connects a WebSocket itself, without the proxy. The handshake is checked
-  before it is sent, but the connection is resolved again, so a server that
-  changes its answer between the two can point the socket at a private address.
-  Refusing WebSockets in default mode is not done, because pages that use them
-  would then fail.
+- **WebSockets are refused in default mode.** Servo connects a WebSocket itself,
+  without the proxy, and resolves the host again, so a rebinding server could
+  point the socket at a private address. Each WebSocket handshake is refused
+  before it is sent, so a page that opens one gets a connection error. With
+  `allow_private_networks` (`--allow-private`) WebSockets work, and their
+  destinations are not checked.
 - **HTTP proxies in the environment are ignored.** `HTTP_PROXY`,
   `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` do not change where requests go.
   Requests go to the checking proxy, which connects to the destination

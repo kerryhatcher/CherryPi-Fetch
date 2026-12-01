@@ -179,10 +179,7 @@ async fn handle(mut stream: TcpStream, state: &State) {
     };
     // The proxy's own listener is never a destination, even when private
     // networks are allowed: a tunnel to it would reach this proxy again.
-    if addrs
-        .iter()
-        .any(|ip| SocketAddr::new(*ip, port) == state.addr)
-    {
+    if addrs.iter().any(|ip| is_self(*ip, port, state.addr)) {
         tracing::debug!(host = %host, port, "the guard proxy refused its own address");
         return reply(&mut stream, "403 Forbidden", "").await;
     }
@@ -229,6 +226,16 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
             return Err(io::Error::other("request head too large"));
         }
     }
+}
+
+/// Whether `ip:port` reaches the proxy's own listener at `own`. The listener is
+/// on loopback, but loopback has several spellings: `0.0.0.0` and the IPv6
+/// unspecified address reach local listeners, and an IPv4-mapped address
+/// reaches an IPv4 listener through a dual-stack socket. So any loopback or
+/// unspecified address on the listener's port is the proxy itself.
+fn is_self(ip: IpAddr, port: u16, own: SocketAddr) -> bool {
+    let canonical = ip.to_canonical();
+    port == own.port() && (canonical.is_loopback() || canonical.is_unspecified())
 }
 
 /// Split a CONNECT target into a normalised host and a port. The host is
@@ -439,10 +446,18 @@ mod tests {
     async fn refuses_its_own_address_even_when_private_networks_are_allowed() {
         let proxy = start(settings(true)).await.unwrap();
         let auth = basic_auth(&token_of(&proxy));
-        let target = format!("127.0.0.1:{}", proxy.addr().port());
-        assert!(status_of(&proxy, &connect_request(&target, &auth))
-            .await
-            .starts_with("HTTP/1.1 403"));
+        // Each spelling reaches this proxy's listener on the same port: the
+        // unspecified address on Linux and macOS, and the IPv4-mapped loopback
+        // on a dual-stack socket.
+        for host in ["127.0.0.1", "0.0.0.0", "[::1]", "[::ffff:127.0.0.1]"] {
+            let target = format!("{host}:{}", proxy.addr().port());
+            assert!(
+                status_of(&proxy, &connect_request(&target, &auth))
+                    .await
+                    .starts_with("HTTP/1.1 403"),
+                "{target} was not refused"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

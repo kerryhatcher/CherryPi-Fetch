@@ -40,7 +40,8 @@ use std::time::{Duration, Instant};
 use content_security_policy::Destination;
 use dpi::PhysicalSize;
 use reqwest::header::{
-    HeaderMap, HeaderValue, ACCEPT_ENCODING, COOKIE, REFERER, SET_COOKIE, USER_AGENT as UA_HEADER,
+    HeaderMap, HeaderValue, ACCEPT, ACCEPT_ENCODING, CONNECTION, COOKIE, REFERER, SET_COOKIE,
+    UPGRADE, USER_AGENT as UA_HEADER,
 };
 use servo::{
     CookieSource, EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
@@ -470,11 +471,37 @@ const MAX_REDIRECTS: usize = 10;
 const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
     "transfer-encoding",
+    "upgrade",
+    "te",
+    "trailer",
     "content-length",
     // reqwest decodes the body, so the header no longer describes it.
     "content-encoding",
 ];
+
+/// Remove the hop-by-hop headers from a response, along with every header the
+/// response's `Connection` header names (RFC 9110, section 7.6.1). The names are
+/// read first, because removing `Connection` itself would lose them.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<String> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect();
+    for name in HOP_BY_HOP
+        .iter()
+        .copied()
+        .chain(named.iter().map(String::as_str))
+    {
+        headers.remove(name);
+    }
+}
 
 /// Script run in the page to read its title and visible text. `innerText`
 /// follows layout, so hidden elements such as collapsed menus and dropdowns
@@ -877,6 +904,30 @@ fn should_proxy(
         && referrer.is_some_and(|r| r.origin() == url.origin())
 }
 
+/// Whether a load is a WebSocket opening handshake. Servo's WebSocket loader
+/// sets `Upgrade: websocket` on the request before it fetches it.
+fn is_websocket_handshake(headers: &HeaderMap) -> bool {
+    headers
+        .get(UPGRADE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
+}
+
+/// Whether a request asks for an event stream, as `EventSource` does with
+/// `Accept: text/event-stream`. The media type is compared case-insensitively,
+/// ignoring any parameters.
+fn is_event_stream(headers: &HeaderMap) -> bool {
+    headers.get_all(ACCEPT).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value.split(',').any(|range| {
+                range
+                    .split(';')
+                    .next()
+                    .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+            })
+        })
+    })
+}
+
 /// A response fetched on the page's behalf.
 struct ProxiedResponse {
     url: url::Url,
@@ -1014,6 +1065,16 @@ impl Proxy {
             self.dispatch(load);
             return;
         }
+        // Servo connects a WebSocket itself, without the proxy, and resolves
+        // the host again after the check. Refusing the handshake here is the
+        // only way to keep a rebinding server from pointing the socket at a
+        // private address, so pages that use WebSockets lose them in default
+        // mode.
+        if is_websocket_handshake(&load.request.headers) {
+            tracing::debug!(host = %url.host_str().unwrap_or_default(), "refused a WebSocket in default mode");
+            cancel_load(load);
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.checking.insert(id, load);
@@ -1069,12 +1130,14 @@ impl Proxy {
     /// drop the load and let Servo make it.
     fn dispatch(&mut self, load: WebResourceLoad) {
         let request = &load.request;
+        // An event stream never ends, and the proxy reads a whole body before it
+        // returns, so the stream would be cut off. Servo streams it itself.
         let proxied = should_proxy(
             request.destination,
             request.method.as_str(),
             request.url.as_url(),
             request.referrer_url.as_ref().map(|u| u.as_url()),
-        );
+        ) && !is_event_stream(&request.headers);
         if proxied {
             self.start(load);
         } else {
@@ -1166,9 +1229,7 @@ impl Proxy {
                 Ok(response) => {
                     store_set_cookies(servo, &response.url, &set_cookie_values(&response.headers));
                     let mut headers = response.headers;
-                    for name in HOP_BY_HOP {
-                        headers.remove(*name);
-                    }
+                    strip_hop_by_hop(&mut headers);
                     let reason = response
                         .status
                         .canonical_reason()
@@ -2368,6 +2429,60 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         ));
         assert!(!should_proxy(Destination::None, "GET", &other, Some(&page)));
         assert!(!should_proxy(Destination::None, "GET", &same, None));
+    }
+
+    #[test]
+    fn strips_hop_by_hop_headers_and_those_the_connection_header_names() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONNECTION, HeaderValue::from_static("close, x-hop-named"));
+        for name in [
+            "x-hop-named",
+            "keep-alive",
+            "upgrade",
+            "te",
+            "trailer",
+            "proxy-authenticate",
+            "proxy-connection",
+            "transfer-encoding",
+            "content-length",
+        ] {
+            headers.insert(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("1"),
+            );
+        }
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain"),
+        );
+        strip_hop_by_hop(&mut headers);
+        let kept: Vec<&str> = headers.keys().map(|name| name.as_str()).collect();
+        assert_eq!(kept, ["content-type"]);
+    }
+
+    #[test]
+    fn recognises_event_stream_requests_only() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_event_stream(&headers));
+        headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
+        assert!(!is_event_stream(&headers));
+        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+        assert!(is_event_stream(&headers));
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/json, Text/Event-Stream; q=0.9"),
+        );
+        assert!(is_event_stream(&headers));
+    }
+
+    #[test]
+    fn recognises_websocket_handshakes_only() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_websocket_handshake(&headers));
+        headers.insert(UPGRADE, HeaderValue::from_static("h2c"));
+        assert!(!is_websocket_handshake(&headers));
+        headers.insert(UPGRADE, HeaderValue::from_static("WebSocket"));
+        assert!(is_websocket_handshake(&headers));
     }
 
     #[test]
