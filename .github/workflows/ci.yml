@@ -94,6 +94,15 @@ jobs:
           shared-key: linux-ubuntu-22.04
       - name: Check formatting
         run: cargo fmt --all --check
+      - name: Install cargo-about
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-about@0.9.3
+      - name: License policy
+        # Runs here, not only at release time, so a license outside the
+        # accepted list fails the pull request. Only cargo metadata is needed,
+        # so this takes seconds rather than a Servo build.
+        run: cargo about generate --locked --fail --config about.toml about-template.hbs -o /dev/null
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Clippy (__test-hooks)
@@ -178,6 +187,10 @@ jobs:
         run: bash scripts/check-plugin-versions.sh
       - name: Test the plugin version check
         run: bash scripts/test-check-plugin-versions.sh
+      - name: Test the Markdown renderer
+        # src/markdown.js is injected into every Markdown render. Its
+        # regression cases live only in this script, not in renders_pages.
+        run: node scripts/test-markdown.mjs
       - name: Validate JSON
         run: |
           set -euo pipefail

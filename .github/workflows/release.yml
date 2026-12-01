@@ -92,6 +92,42 @@ jobs:
             echo "::error::CHANGELOG.md has no matching '## [${VERSION}]' section"
             exit 1
           fi
+      - name: Check plugin manifests and skill copies
+        # Without this, a release could ship crates.io and GitHub at one
+        # version while the plugin manifests still carry the previous one.
+        env:
+          VERSION: ${{ steps.parse.outputs.version }}
+          PRERELEASE: ${{ steps.parse.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # Same checks as ci.yml's validate job: the manifests agree with
+          # Cargo.toml, and each plugin's copy of the skills is current.
+          bash scripts/check-plugin-versions.sh
+          bash scripts/sync-skills.sh
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::skills are out of date; run scripts/sync-skills.sh and commit the result"
+            git --no-pager diff
+            exit 1
+          fi
+          # The script allows manifests to be ahead of Cargo.toml, so a stable
+          # release also needs each manifest to match the tag exactly.
+          if [ "$PRERELEASE" = "false" ]; then
+            for manifest in package.json plugins/pi/package.json \
+              plugins/claude-code/.claude-plugin/plugin.json \
+              plugins/codex/.codex-plugin/plugin.json; do
+              got="$(jq -r '.version' "$manifest")"
+              if [ "$got" != "$VERSION" ]; then
+                echo "::error::${manifest} is ${got}; stable release ${VERSION} needs an exact match"
+                exit 1
+              fi
+            done
+            got="$(jq -r '.plugins[0].version' .claude-plugin/marketplace.json)"
+            if [ "$got" != "$VERSION" ]; then
+              echo "::error::.claude-plugin/marketplace.json is ${got}; stable release ${VERSION} needs an exact match"
+              exit 1
+            fi
+          fi
+          echo "Plugin manifests and skill copies are consistent with ${VERSION}."
       - uses: ./.github/actions/setup
         with:
           shared-key: verify
@@ -99,6 +135,14 @@ jobs:
           cache: "false"
       - name: Check formatting
         run: cargo fmt --all --check
+      - name: Install cargo-about
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-about@0.9.3
+      - name: License policy
+        # Before any build: a rejected license should fail here in seconds,
+        # not after the Servo build on every target.
+        run: cargo about generate --locked --fail --config about.toml about-template.hbs -o /dev/null
 
   # Build the release binary for each target, package it with the archive
   # root layout cargo-binstall expects, and smoke-test the packaged binary.
@@ -294,6 +338,9 @@ jobs:
     needs: [verify, binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Same gate as publish: a public release with binaries should wait for
+    # the same reviewers as the crates.io upload.
+    environment: release
     permissions:
       contents: write
     steps:
@@ -385,6 +432,10 @@ jobs:
         if: steps.check.outputs.published == 'false'
         with:
           shared-key: publish
+          # This job holds id-token: write, so it should not restore a cache:
+          # restored bytes are untrusted input. A cache saved by a tag run is
+          # scoped to that tag, so no later release could read it anyway.
+          cache: "false"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.check.outputs.published == 'false'
         id: auth
