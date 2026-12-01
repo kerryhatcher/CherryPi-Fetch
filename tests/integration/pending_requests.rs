@@ -13,8 +13,10 @@ pub async fn page_requests_hold_settling_until_finished() {
             Reply::text("finished POST")
         }
         "/stream" => {
+            // Long enough that "headers received" and "finished" are well apart
+            // even on a slow runner, so the in-between state is observed.
             let mut reply = Reply::text("stream finished");
-            reply.body_delay = Duration::from_secs(3);
+            reply.body_delay = Duration::from_secs(8);
             reply
         }
         "/hang" => {
@@ -80,7 +82,7 @@ pub async fn page_requests_hold_settling_until_finished() {
     );
     let page = render_page(
         format!("{base}/stream-timeout").parse().unwrap(),
-        Duration::from_secs(2),
+        Duration::from_secs(4),
     )
     .await
     .unwrap();
@@ -116,7 +118,7 @@ pub async fn page_requests_hold_settling_until_finished() {
     ] {
         let page = render_page(
             format!("{base}/{path}").parse().unwrap(),
-            Duration::from_secs(2),
+            Duration::from_secs(4),
         )
         .await
         .unwrap();
@@ -151,7 +153,7 @@ pub async fn page_requests_hold_settling_until_finished() {
     ] {
         let page = render_page(
             format!("{base}/{path}").parse().unwrap(),
-            Duration::from_secs(10),
+            Duration::from_secs(15),
         )
         .await
         .unwrap();

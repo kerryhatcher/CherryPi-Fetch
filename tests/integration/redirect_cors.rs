@@ -39,6 +39,13 @@ pub async fn a_cross_origin_script_fetch_that_redirects_is_refused() {
         .expect("the page should render");
 
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // The script's request must reach /a. Otherwise RESULT:BLOCKED could come
+    // from an address refusal and this test would not check CORS at all.
+    assert!(
+        !other.hits("/a").is_empty(),
+        "the script request never reached /a, so the refusal proves nothing: {:?}",
+        other.requests()
+    );
     assert!(
         !page.text.contains("CROSS-ORIGIN-SECRET"),
         "the cross-origin redirect target's body reached the page: {page:?}"

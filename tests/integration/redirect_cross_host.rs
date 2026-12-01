@@ -39,13 +39,18 @@ pub async fn redirects_between_hosts_follow_the_address_check_on_each_hop() {
         Reply::html("<html><body>UNMARKED-TARGET</body></html>")
     });
     let port = unmarked.port;
-    let _origin = serve(&format!("127.0.0.1:{port}"), move |req| match req.route() {
+    let origin = serve(&format!("127.0.0.1:{port}"), move |req| match req.route() {
         "/cross" => Reply::redirect(&format!("http://[::1]:{port}/target")),
         _ => Reply::not_found(),
     });
     mark_public(&[("127.0.0.1", port)]);
     let page = render(&format!("http://127.0.0.1:{port}/cross")).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !origin.hits("/cross").is_empty(),
+        "the redirect's first hop was never requested, so the refusal proves nothing: {:?}",
+        origin.requests()
+    );
     assert!(
         unmarked.hits("/target").is_empty(),
         "a redirect reached a host that was not marked public: {:?}",

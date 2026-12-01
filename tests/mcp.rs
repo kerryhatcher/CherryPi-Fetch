@@ -404,29 +404,49 @@ fn loopback_is_blocked_by_default_and_allowed_with_flag() {
 #[test]
 fn invalid_input_is_a_tool_error_not_a_protocol_error() {
     let mut server = start_session();
+    // Each case names the message validation must give. Port 9 is a bad port, so
+    // a call that reached the render would fail with a different message; a
+    // check on the field name shows validation ran before rendering.
     let cases = [
-        json!({}),
-        json!({"url": "ftp://example.com/"}),
-        json!({"url": "not a url"}),
-        json!({"url": 5}),
-        json!({"url": "http://127.0.0.1:9/", "timeout_secs": 0}),
-        json!({"url": "http://127.0.0.1:9/", "timeout_secs": 601}),
-        json!({"url": "http://127.0.0.1:9/", "timeout_secs": "5"}),
-        json!({"url": "http://127.0.0.1:9/", "max_chars": 0}),
-        json!({"url": "http://127.0.0.1:9/", "max_chars": "lots"}),
+        (json!({}), "url is required"),
+        (
+            json!({"url": "ftp://example.com/"}),
+            "unsupported URL scheme",
+        ),
+        (json!({"url": "not a url"}), "invalid URL"),
+        (json!({"url": 5}), "url must be a string"),
+        (
+            json!({"url": "http://127.0.0.1:9/", "timeout_secs": 0}),
+            "timeout_secs must be between 1 and",
+        ),
+        (
+            json!({"url": "http://127.0.0.1:9/", "timeout_secs": 601}),
+            "timeout_secs must be between 1 and",
+        ),
+        (
+            json!({"url": "http://127.0.0.1:9/", "timeout_secs": "5"}),
+            "timeout_secs must be a whole number",
+        ),
+        (
+            json!({"url": "http://127.0.0.1:9/", "max_chars": 0}),
+            "max_chars must be at least 1",
+        ),
+        (
+            json!({"url": "http://127.0.0.1:9/", "max_chars": "lots"}),
+            "max_chars must be a whole number",
+        ),
     ];
-    for arguments in cases {
+    for (arguments, expected) in cases {
         let result = call_fetch(&mut server, arguments.clone());
         assert_eq!(result["isError"], true, "{arguments} gave {result}");
         assert!(
             result.get("structuredContent").is_none(),
             "{arguments} gave structured content: {result}"
         );
+        let message = result["content"][0]["text"].as_str().unwrap_or("");
         assert!(
-            result["content"][0]["text"]
-                .as_str()
-                .is_some_and(|t| !t.is_empty()),
-            "{arguments} gave no message: {result}"
+            message.contains(expected),
+            "{arguments} should be refused with {expected:?} before rendering, got {result}"
         );
     }
     let status = server.finish();

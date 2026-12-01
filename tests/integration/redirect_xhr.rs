@@ -53,6 +53,15 @@ pub async fn a_script_request_redirect_is_checked_on_every_hop() {
         .expect("the page should render");
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert!(
+        !origin.hits("/r").is_empty(),
+        "the XHR never reached the redirect at /r, so the refusal proves nothing: {:?}",
+        origin.requests()
+    );
+    assert!(
+        blocked.text.contains("RESULT:"),
+        "the script did not run: {blocked:?}"
+    );
+    assert!(
         loopback.hits("/target").is_empty(),
         "a same-origin XHR redirect reached a hostname that resolves to loopback: {:?}",
         loopback.requests()
@@ -76,6 +85,15 @@ pub async fn a_script_request_redirect_is_checked_on_every_hop() {
         .await
         .expect("the page should render");
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !origin.hits("/x").is_empty(),
+        "the XHR never reached the redirect at /x, so the refusal proves nothing: {:?}",
+        origin.requests()
+    );
+    assert!(
+        cross.text.contains("RESULT:"),
+        "the script did not run: {cross:?}"
+    );
     assert!(
         other.hits("/o").is_empty(),
         "a script request left its origin through a redirect: {:?}",
