@@ -555,8 +555,41 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
             (title === 'Certificate error' && query.call(body, '#leave') && query.call(body, '#allow') && query.call(body, '#bytes')) ||\
             (paragraph && paragraph.textContent === 'Servo crashed!' && query.call(body, 'button') && query.call(body, 'pre plaintext'));\
     } catch (_) { error = false; }\
-    return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
+    /*__MARKDOWN__*/return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
 })()";
+
+/// Marks where Markdown mode splices in its converter. It is a comment, so the
+/// text script runs unchanged.
+const MARKDOWN_PLACEHOLDER: &str = "/*__MARKDOWN__*/";
+
+/// The page-side script for each output format.
+struct SnapshotScripts {
+    text: String,
+    markdown: String,
+}
+
+/// Both scripts, built once per process rather than on every sample. A missing
+/// or doubled placeholder would silently change the output format, so the build
+/// refuses it. The unit test calls this too, so the check runs in the tests.
+static SNAPSHOT_SCRIPTS: std::sync::LazyLock<SnapshotScripts> = std::sync::LazyLock::new(|| {
+    assert_eq!(
+        SNAPSHOT_SCRIPT.matches(MARKDOWN_PLACEHOLDER).count(),
+        1,
+        "SNAPSHOT_SCRIPT must contain the Markdown placeholder exactly once"
+    );
+    let converter = format!(
+        "    if (!error) {{ try {{ var markdown = ({}) (body); if (typeof markdown === 'string') text = markdown; }} catch (_) {{}} }} ",
+        include_str!("markdown.js")
+    );
+    SnapshotScripts {
+        text: SNAPSHOT_SCRIPT.replace(MARKDOWN_PLACEHOLDER, ""),
+        markdown: SNAPSHOT_SCRIPT.replace(MARKDOWN_PLACEHOLDER, &converter),
+    }
+});
+
+fn snapshot_scripts() -> &'static SnapshotScripts {
+    &SNAPSHOT_SCRIPTS
+}
 
 /// Output representation of the rendered page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -608,10 +641,41 @@ enum Lifecycle {
     Running(RenderThread),
     /// [`shutdown_renderer`] was called. Servo cannot start again.
     ShutDown,
+    /// The render thread ended without [`shutdown_renderer`], which means it
+    /// panicked. Servo cannot start again in this process, so the message says
+    /// to restart.
+    Failed(String),
 }
+
+/// What a render reports once the render thread has died.
+const RENDERER_STOPPED: &str =
+    "the Servo render thread stopped unexpectedly; restart cherrypi-fetch to render again";
 
 static RENDERER: Mutex<Lifecycle> = Mutex::new(Lifecycle::NotStarted);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the render thread has died, so no later render can succeed in this
+/// process. A caller such as the MCP server can use this to stop and be restarted.
+pub fn renderer_is_failed() -> bool {
+    match RENDERER.lock() {
+        Ok(guard) => match &*guard {
+            Lifecycle::Failed(_) => true,
+            Lifecycle::Running(thread) => thread.handle.is_finished(),
+            Lifecycle::NotStarted | Lifecycle::ShutDown => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Record that the render thread died during a render. Only a running renderer
+/// changes: one that was shut down stays shut down.
+fn mark_renderer_failed() {
+    if let Ok(mut guard) = RENDERER.lock() {
+        if matches!(&*guard, Lifecycle::Running(_)) {
+            *guard = Lifecycle::Failed(RENDERER_STOPPED.to_string());
+        }
+    }
+}
 
 /// Render `url` in Servo and return its title and text. The page is loaded
 /// fresh every call. Errors cover startup failures, a page that never produced
@@ -667,16 +731,22 @@ pub async fn render_page_with_format(
         started: Some(started),
         reply,
     })
-    .map_err(|_| RenderError::Failed("Servo render thread is not running".to_string()))?;
+    .map_err(|_| {
+        mark_renderer_failed();
+        RenderError::Failed(RENDERER_STOPPED.to_string())
+    })?;
     // Do not retain a sender while waiting: shutdown must be able to close the queue.
     drop(jobs);
     let started_at = match start.await {
         Ok(started_at) => started_at,
         Err(_) => {
-            return result
-                .await
-                .unwrap_or_else(|_| Err("Servo render thread is not running".into()))
-                .map_err(RenderError::Failed);
+            return match result.await {
+                Ok(outcome) => outcome.map_err(RenderError::Failed),
+                Err(_) => {
+                    mark_renderer_failed();
+                    Err(RenderError::Failed(RENDERER_STOPPED.to_string()))
+                }
+            };
         }
     };
     tokio::time::timeout_at(
@@ -685,7 +755,11 @@ pub async fn render_page_with_format(
     )
     .await
     .map_err(|_| RenderError::Failed("render did not finish in time".into()))?
-    .map_err(|_| RenderError::Failed("Servo render thread is not running".into()))?
+    .map_err(|_| {
+        // The reply was dropped unanswered, so the render thread died mid-render.
+        mark_renderer_failed();
+        RenderError::Failed(RENDERER_STOPPED.to_string())
+    })?
     .map_err(RenderError::Failed)
 }
 
@@ -708,10 +782,17 @@ fn renderer() -> Result<mpsc::Sender<Job>, String> {
     let mut guard = RENDERER
         .lock()
         .map_err(|_| "render state poisoned".to_string())?;
+    if let Lifecycle::Running(thread) = &*guard {
+        if !thread.handle.is_finished() {
+            return Ok(thread.jobs.clone());
+        }
+        // The thread ended without shutdown_renderer, so it panicked.
+        *guard = Lifecycle::Failed(RENDERER_STOPPED.to_string());
+    }
     match &*guard {
-        Lifecycle::Running(thread) => return Ok(thread.jobs.clone()),
+        Lifecycle::Failed(message) => return Err(message.clone()),
         Lifecycle::ShutDown => return Err("the renderer has been shut down".to_string()),
-        Lifecycle::NotStarted => {}
+        Lifecycle::NotStarted | Lifecycle::Running(_) => {}
     }
     let (jobs, rx) = mpsc::channel::<Job>();
     let handle = thread::Builder::new()
@@ -825,7 +906,13 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             continue;
         }
         let started_at = Instant::now();
-        let _ = job.started.take().unwrap().send(started_at);
+        if let Some(started) = job.started.take() {
+            let _ = started.send(started_at);
+        }
+        #[cfg(feature = "__test-hooks")]
+        if TEST_PANIC_NEXT_RENDER.swap(false, Ordering::SeqCst) {
+            panic!("test-induced render thread panic");
+        }
         let result = render_one(&servo, &context, &job, started_at);
         let _ = job.reply.send(result);
     }
@@ -1547,12 +1634,13 @@ fn render_one(
                 snapshot.borrow_mut().pending = true;
                 let generation = snapshot.borrow().generation;
                 let shared = snapshot.clone();
+                let scripts = snapshot_scripts();
                 let script = if job.format == OutputFormat::Markdown {
-                    SNAPSHOT_SCRIPT.replace("return {title: title, text: text, error_page:", &format!("    if (!error) {{ try {{ var markdown = ({}) (body); if (typeof markdown === 'string') text = markdown; }} catch (_) {{}} }} return {{title: title, text: text, error_page:", include_str!("markdown.js")))
+                    &scripts.markdown
                 } else {
-                    SNAPSHOT_SCRIPT.to_string()
+                    &scripts.text
                 };
-                webview.evaluate_javascript(&script, move |result| {
+                webview.evaluate_javascript(script, move |result| {
                     let mut snap = shared.borrow_mut();
                     if snap.generation != generation {
                         return;
@@ -1699,19 +1787,32 @@ fn render_one(
         })
     })();
     cancel_pending(&mut proxy, &delegate);
-    assert!(
-        delegate.held.borrow().is_empty()
-            && proxy.checking.is_empty()
-            && proxy.in_flight.is_empty()
-            && proxy.tasks.is_empty(),
-        "render cleanup left pending loads or tasks"
-    );
+    // A panic here would unwind the render thread and take Servo down with it,
+    // so report the leftover state and keep the thread alive.
+    let clean = delegate.held.borrow().is_empty()
+        && proxy.checking.is_empty()
+        && proxy.in_flight.is_empty()
+        && proxy.tasks.is_empty();
+    debug_assert!(clean, "render cleanup left pending loads or tasks");
+    if !clean {
+        tracing::error!("render cleanup left pending loads or tasks");
+    }
     result
 }
 
 #[cfg(feature = "__test-hooks")]
 static TEST_FAIL_WITH_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "__test-hooks")]
+static TEST_PANIC_NEXT_RENDER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the next render's render thread panic, after the render has started.
+/// A test hook behind the non-default `__test-hooks` feature.
+#[cfg(feature = "__test-hooks")]
+pub fn test_panic_next_render() {
+    TEST_PANIC_NEXT_RENDER.store(true, Ordering::SeqCst);
+}
 #[cfg(feature = "__test-hooks")]
 static TEST_LOAD_CANCELS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "__test-hooks")]
@@ -2023,6 +2124,25 @@ mod tests {
 
     // Servo can be started only once per process, so all render scenarios run
     // in one test.
+    #[test]
+    fn markdown_mode_splices_the_converter_into_one_script() {
+        let scripts = snapshot_scripts();
+        assert!(
+            scripts
+                .markdown
+                .contains(include_str!("markdown.js").trim()),
+            "the Markdown script must carry the converter"
+        );
+        assert!(
+            !scripts.text.contains("var markdown"),
+            "text mode must not carry the converter"
+        );
+        assert!(!scripts.markdown.contains(MARKDOWN_PLACEHOLDER));
+        assert!(!scripts.text.contains(MARKDOWN_PLACEHOLDER));
+        // Built once: both calls hand back the same allocation.
+        assert!(std::ptr::eq(scripts, snapshot_scripts()));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn renders_pages() {
         // A proxy in the environment would route Servo's own local requests

@@ -62,9 +62,19 @@ struct Args {
     #[arg(long)]
     allow_private: bool,
 
-    /// Keep at most this many characters of each page's text
-    #[arg(long)]
+    /// Keep at most this many characters of each page's text (at least 1)
+    #[arg(long, value_parser = parse_max_chars)]
     max_chars: Option<usize>,
+}
+
+/// `--max-chars` takes at least 1, the same floor as the MCP tool's `max_chars`.
+/// Zero would print an empty text marked as truncated.
+fn parse_max_chars(value: &str) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
