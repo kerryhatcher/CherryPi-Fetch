@@ -880,9 +880,12 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
         .preferences(prefs)
         .event_loop_waker(Box::new(NoopWaker))
         .build();
-    // Loads with no live webview (for example, a request from a render that
-    // has already returned) go to this delegate. Dropping one would let Servo
-    // fetch it unchecked, so cancel it.
+    // Loads with no live webview go to this delegate. That covers a request
+    // from a render that has already returned, and `navigator.sendBeacon` from
+    // a live page, because beacons are built without a webview id. Beacons are
+    // therefore always cancelled, which fails closed. Service-worker script
+    // fetches would also land here, but service workers are off by default.
+    // Dropping a load would let Servo fetch it unchecked, so cancel it.
     servo.set_delegate(Rc::new(CancelUnhandledLoads));
 
     let context =
@@ -918,8 +921,8 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
     }
 }
 
-/// Cancels every load that is not tied to a live webview, which is where a
-/// request from a finished render ends up.
+/// Cancels every load that is not tied to a live webview: a request from a
+/// finished render, and any `navigator.sendBeacon` call.
 struct CancelUnhandledLoads;
 
 impl ServoDelegate for CancelUnhandledLoads {
