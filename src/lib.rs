@@ -28,6 +28,12 @@
 //! - If the page's scripts stop answering anyway, the render returns the last
 //!   text it captured and says that the page is incomplete.
 
+// `__test-hooks` turns the private-address check off for chosen origins. It is
+// for this crate's own tests (cfg(test)) and debug builds only, so refuse to
+// compile it into a release build, including one that a downstream crate pulls in.
+#[cfg(all(feature = "__test-hooks", not(any(test, debug_assertions))))]
+compile_error!("the `__test-hooks` feature disables the SSRF address check; it is only for this crate's own tests");
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -400,8 +406,12 @@ static TEST_PUBLIC_ORIGINS: Mutex<Vec<(String, u16)>> = Mutex::new(Vec::new());
 /// test can point a redirect at loopback from a "public" origin. Each pair
 /// matches one host string exactly as the URL spells it (for example
 /// `"127.0.0.1"`) and one port, so marking a port does not mark other hosts on
-/// it. A test hook behind the non-default `__test-hooks` feature, not for general
-/// use.
+/// it.
+///
+/// **Warning:** this switches off the private-address (SSRF) check for the
+/// origins it names. It exists only behind the `__test-hooks` feature, which
+/// this crate's own tests enable. Do not enable that feature in any other
+/// build; a release build refuses to compile with it.
 #[cfg(feature = "__test-hooks")]
 #[doc(hidden)]
 pub fn set_test_public_origins(origins: &[(&str, u16)]) {

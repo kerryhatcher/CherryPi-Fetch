@@ -143,6 +143,18 @@ jobs:
         # Before any build: a rejected license should fail here in seconds,
         # not after the Servo build on every target.
         run: cargo about generate --locked --fail --config about.toml about-template.hbs -o /dev/null
+      - name: Release build does not enable __test-hooks
+        # Normal and build edges only: dev-dependencies are excluded, so this
+        # is the graph a downstream user or the release binary gets. It needs
+        # no compile, so it takes seconds.
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked -e features --edges normal,build -p cherrypi-fetch)"
+          if grep -q '__test-hooks' <<< "$tree"; then
+            echo "::error::the release feature graph enables __test-hooks"
+            exit 1
+          fi
+          echo "__test-hooks is not enabled in the release feature graph."
 
   # Build the release binary for each target, package it with the archive
   # root layout cargo-binstall expects, and smoke-test the packaged binary.
@@ -181,6 +193,12 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test (release)
+        # The dev-dependency turns on __test-hooks for these tests, and lib.rs
+        # refuses a build with it unless debug assertions or cfg(test) apply.
+        # This env lets only this test build pass the guard; the release
+        # binaries built below keep debug assertions off.
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
         run: cargo test --release --locked --target ${{ matrix.target }}
       - name: Publish dry run
         if: matrix.target == 'x86_64-unknown-linux-gnu'
