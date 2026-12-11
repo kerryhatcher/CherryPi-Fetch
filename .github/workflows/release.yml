@@ -30,6 +30,10 @@ jobs:
     name: Verify tag
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # Read the ci-ok check run on the tagged commit.
+      checks: read
     outputs:
       version: ${{ steps.parse.outputs.version }}
       prerelease: ${{ steps.parse.outputs.prerelease }}
@@ -47,6 +51,30 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} is not on main"
             exit 1
           fi
+      - name: Require CI to pass on the tagged commit
+        # ci.yml runs on every push to main, and its ci-ok job is the single
+        # required check. A stable release needs that check to have succeeded
+        # on this exact commit. It fails closed: a missing or unfinished
+        # check also stops the release. A -test.N dry run is exempt.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF_NAME" in
+            *-*)
+              echo "tag ${GITHUB_REF_NAME} is a prerelease; skipping the CI check"
+              exit 0
+              ;;
+          esac
+          conclusion="$(gh api \
+            "repos/${REPO}/commits/${GITHUB_SHA}/check-runs?check_name=ci-ok&filter=latest&per_page=10" \
+            --jq '.check_runs | sort_by(.id) | last | .conclusion // "missing"')"
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::ci-ok on ${GITHUB_SHA} is '${conclusion}', not 'success'; a stable release needs CI to pass first"
+            exit 1
+          fi
+          echo "ci-ok passed on ${GITHUB_SHA}."
       - name: Parse the tag and check Cargo.toml
         id: parse
         run: |
