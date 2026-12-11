@@ -64,7 +64,10 @@ async fn classifies_main_document_loads() {
         )
         .await
         .unwrap();
-        assert!(page.text.contains("success"), "{path}: {page:?}");
+        assert!(
+            page.text.contains(&format!("{path} success")),
+            "{path}: {page:?}"
+        );
     }
     // innerText is not a string and the fallback throws: the title survives.
     let page = render_page(
