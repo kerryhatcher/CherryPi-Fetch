@@ -191,6 +191,13 @@ jobs:
         # src/markdown.js is injected into every Markdown render. Its
         # regression cases live only in this script, not in renders_pages.
         run: node scripts/test-markdown.mjs
+      # Install the Pi peer dependencies for this check only: --no-save and
+      # --no-package-lock keep plugins/pi/package.json and the repo clean.
+      - name: Type-check the Pi extension
+        working-directory: plugins/pi
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts typescript@7.0.2 @earendil-works/pi-coding-agent@1.8.0 typebox@1.4.8
+          ./node_modules/.bin/tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --skipLibCheck extensions/cherrypi-fetch.ts
       - name: Validate JSON
         run: |
           set -euo pipefail
