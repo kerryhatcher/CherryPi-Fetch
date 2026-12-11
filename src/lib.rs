@@ -964,7 +964,23 @@ struct CancelUnhandledLoads;
 impl ServoDelegate for CancelUnhandledLoads {
     fn load_web_resource(&self, load: WebResourceLoad) {
         cancel_load(load);
+        #[cfg(feature = "__test-hooks")]
+        TEST_UNHANDLED_CANCELS.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+/// Loads the servo-level delegate has cancelled, that is, loads with no live
+/// webview.
+#[cfg(feature = "__test-hooks")]
+static TEST_UNHANDLED_CANCELS: AtomicU64 = AtomicU64::new(0);
+
+/// How many loads with no live webview the servo-level delegate has cancelled,
+/// so a test can show that one reached it. A test hook behind the non-default
+/// `__test-hooks` feature.
+#[cfg(feature = "__test-hooks")]
+#[doc(hidden)]
+pub fn test_unhandled_load_cancels() -> u64 {
+    TEST_UNHANDLED_CANCELS.load(Ordering::SeqCst)
 }
 
 /// Servo calls `wake` from its own threads. This thread spins the event loop
