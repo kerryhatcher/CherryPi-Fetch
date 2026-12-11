@@ -2187,15 +2187,22 @@ mod tests {
         assert!(std::ptr::eq(scripts, snapshot_scripts()));
     }
 
+    /// The renderer configuration for this binary's tests. The configuration is
+    /// process-wide and fixed by its first use, and a proxied request reads it
+    /// too, so every test that may run first sets this same one.
+    fn unit_test_config() -> RendererConfig {
+        RendererConfig {
+            user_agent: "cherrypi-fetch-test/1.0".into(),
+            // The local test servers listen on 127.0.0.1.
+            allow_private_networks: true,
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn renders_pages() {
         // Environment proxies are ignored (see tests/proxy_env.rs), so the
         // environment does not need changing here.
-        let config = RendererConfig {
-            user_agent: "cherrypi-fetch-test/1.0".into(),
-            // The local test servers listen on 127.0.0.1.
-            allow_private_networks: true,
-        };
+        let config = unit_test_config();
         assert_eq!(
             configure(RendererConfig {
                 user_agent: "bad\nagent".into(),
@@ -2752,6 +2759,10 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
                 }
             }
         });
+        // The chain reads the user agent, which would otherwise fix the
+        // process-wide configuration to the default before `renders_pages`
+        // sets its own.
+        assert_eq!(configure(unit_test_config()), Ok(()));
         let url = url::Url::parse(&format!("http://{HOST}:{port}/first")).unwrap();
         let chain = Chain {
             headers: HeaderMap::new(),
