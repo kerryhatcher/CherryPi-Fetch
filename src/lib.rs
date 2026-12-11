@@ -308,6 +308,12 @@ pub(crate) async fn check_host(
     if allow_private {
         return Ok(ips);
     }
+    // A unit test can treat a host's first answers as public, as a
+    // DNS-rebinding server's first answers would be.
+    #[cfg(test)]
+    if test_lookup_is_public(host) {
+        return Ok(ips);
+    }
     // A test can mark a host and port as public, so a redirect away from a
     // loopback origin can be exercised without a real public address.
     #[cfg(feature = "__test-hooks")]
@@ -364,6 +370,8 @@ static TEST_RESOLVER: Mutex<Option<TestDns>> = Mutex::new(None);
 struct TestDns {
     answers: HashMap<String, Vec<Vec<IpAddr>>>,
     lookups: HashMap<String, usize>,
+    /// How many of a host's first lookups the address check treats as public.
+    public_lookups: HashMap<String, usize>,
 }
 
 /// Make `host` resolve to each of `answers` in turn. Tests use their own host
@@ -375,6 +383,34 @@ pub(crate) fn set_test_dns(host: &str, answers: Vec<Vec<IpAddr>>) {
         .get_or_insert_with(TestDns::default)
         .answers
         .insert(host.to_string(), answers);
+}
+
+/// Treat the first `lookups` answers for `host` as public in the address
+/// check, whatever they are, so a test can serve a "public" first hop from
+/// loopback and have a later answer for the same host refused.
+#[cfg(test)]
+pub(crate) fn set_test_dns_public_lookups(host: &str, lookups: usize) {
+    let mut guard = TEST_RESOLVER.lock().unwrap();
+    guard
+        .get_or_insert_with(TestDns::default)
+        .public_lookups
+        .insert(host.to_string(), lookups);
+}
+
+/// Whether the latest lookup of `host` is one of those
+/// [`set_test_dns_public_lookups`] marked as public.
+#[cfg(test)]
+fn test_lookup_is_public(host: &str) -> bool {
+    TEST_RESOLVER
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            let dns = guard.as_ref()?;
+            let done = *dns.lookups.get(host)?;
+            let public = *dns.public_lookups.get(host)?;
+            Some(done > 0 && done <= public)
+        })
+        .unwrap_or(false)
 }
 
 /// How many times `host` has been looked up through the test resolver.
@@ -2672,6 +2708,70 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
         // `allow_private` skips only the address check; the port check still applies.
         let err = check_host("127.0.0.1", 25, true).await.unwrap_err();
         assert!(err.contains("bad port"), "{err}");
+    }
+
+    /// A same-origin script request whose host rebinds between hops. The first
+    /// answer is treated as public and served from loopback; it redirects to a
+    /// path on the same origin, which passes the origin check, and the host's
+    /// second answer is loopback. Only the per-hop address check stands between
+    /// that hop and the listener.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_hop_is_address_checked_again_after_rebinding() {
+        const HOST: &str = "rebind-xhr.test";
+        // The render thread installs this before any proxied request.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = paths.clone();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut line);
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let reply = if path == "/first" {
+                    "HTTP/1.1 302 Found\r\nLocation: /second\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret"
+                };
+                seen.lock().unwrap().push(path);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let loopback: IpAddr = Ipv4Addr::LOCALHOST.into();
+        set_test_dns(HOST, vec![vec![loopback]]);
+        set_test_dns_public_lookups(HOST, 1);
+
+        // The render loop normally answers the chain's cookie requests.
+        let (cookie_tx, cookie_rx) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok(request) = cookie_rx.recv() {
+                if let CookieRequest::Read { reply, .. } = request {
+                    let _ = reply.send(None);
+                }
+            }
+        });
+        let url = url::Url::parse(&format!("http://{HOST}:{port}/first")).unwrap();
+        let chain = Chain {
+            headers: HeaderMap::new(),
+            cookies: CookieLink(cookie_tx),
+            script_origin: url.origin(),
+            check_addresses: true,
+        };
+        let result = fetch_redirect_chain(url, chain).await;
+
+        let err = result.err().expect("the rebound hop must be refused");
+        assert!(
+            err.contains("non-public address"),
+            "the hop was not refused by the address check: {err}"
+        );
+        assert_eq!(test_lookup_count(HOST), 2, "each hop is checked once");
+        assert_eq!(
+            *paths.lock().unwrap(),
+            vec!["/first".to_string()],
+            "the rebound hop reached the listener"
+        );
     }
 
     #[test]
