@@ -176,25 +176,118 @@ pub async fn blocks_private_and_non_http_destinations() {
         0,
         "a worker fetch reached a private address"
     );
+}
 
-    // A page that keeps fetching in the background must not reach the network
-    // after its render has returned. Every load with no live webview goes to
-    // the servo-level delegate, which cancels it.
-    let (flood, flood_hits) = counting_server();
-    let flood_page = data_page(&format!(
-        "<html><body><script>\
-         setInterval(function () {{ fetch('{flood}'); }}, 0);\
-         </script></body></html>"
-    ));
-    let _ = render_page(flood_page, Duration::from_secs(2)).await;
+/// A load with no live webview goes to the servo-level delegate, which must
+/// cancel it. If it dropped the load instead, Servo would make the request
+/// itself. That is the path a request from a finished render takes, but the
+/// moment a finished page issues one is a race (see
+/// [`a_finished_render_makes_no_more_requests`]), so this scenario reaches the
+/// delegate deterministically: `navigator.sendBeacon` builds its request
+/// without a webview id, even from a live page.
+///
+/// The page's origin is marked public, so the address check lets the beacon
+/// through: only the delegate's cancel can stop it. A same-origin `fetch` shows
+/// the page ran and that its origin is reachable.
+pub async fn a_load_with_no_live_webview_is_cancelled() {
+    crate::common::setup();
+    let server = crate::common::serve("127.0.0.1:0", |request| match request.route() {
+        "/beacon" | "/control" => {
+            crate::common::Reply::text("ok").with_header("Cache-Control", "no-store")
+        }
+        _ => crate::common::Reply::html(
+            "<html><body><div id='out'>waiting</div><script>\
+             navigator.sendBeacon('/beacon', 'leak');\
+             fetch('/control').then(function () {\
+               document.getElementById('out').textContent = 'control-ok';\
+             });\
+             </script></body></html>",
+        ),
+    });
+    crate::common::mark_public(&[("127.0.0.1", server.port)]);
+    let cancels_before = cherrypi_fetch::test_unhandled_load_cancels();
+    let page = render_page(
+        url::Url::parse(&format!("http://127.0.0.1:{}/", server.port)).unwrap(),
+        Duration::from_secs(30),
+    )
+    .await;
+    // A beacon that was let through could still be on its way.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let cancels_after = cherrypi_fetch::test_unhandled_load_cancels();
+    crate::common::mark_public(&[]);
+    let page = page.expect("the beacon page should render");
+    assert_eq!(
+        server.hits("/beacon").len(),
+        0,
+        "a load with no live webview reached the network"
+    );
+    assert!(
+        page.text.contains("control-ok") && !server.hits("/control").is_empty(),
+        "the page's own fetch did not complete, so the test would be vacuous: {:?}",
+        page.text
+    );
+    assert!(
+        cancels_after > cancels_before,
+        "no load reached the servo-level delegate, so the test would be vacuous"
+    );
+}
+
+/// A page that keeps fetching in the background must not reach the network
+/// after its render has returned. Its loads then have no live webview, so
+/// Servo hands them to the servo-level delegate, which cancels them.
+///
+/// The flood server is marked public, so the address check lets its requests
+/// through: only that cancel can stop them. The page fetches its own origin,
+/// so every request made while the render is live goes through this crate's
+/// proxy, and the render's cleanup aborts it. A request counted after the
+/// render returned therefore came from the finished page.
+///
+/// Whether the finished page issues a request before Servo tears it down is a
+/// race, so this scenario does not assert that one was made: with the cancel
+/// removed it fails on some runs, not all.
+/// [`a_load_with_no_live_webview_is_cancelled`] covers the cancel on every run.
+/// The interval is 20 ms, not 0: a fetch loop with no delay floods Servo's
+/// resource thread until the render thread's cookie lookups stall.
+pub async fn a_finished_render_makes_no_more_requests() {
+    crate::common::setup();
+    let flood = crate::common::serve("127.0.0.1:0", |request| {
+        if request.route() == "/flood" {
+            crate::common::Reply::text("flood").with_header("Cache-Control", "no-store")
+        } else {
+            crate::common::Reply::html(
+                "<html><body>flooding<script>\
+                 var n = 0;\
+                 setInterval(function () { fetch('/flood?' + (n++)); }, 20);\
+                 </script></body></html>",
+            )
+        }
+    });
+    crate::common::mark_public(&[("127.0.0.1", flood.port)]);
+    let _ = render_page(
+        url::Url::parse(&format!("http://127.0.0.1:{}/", flood.port)).unwrap(),
+        Duration::from_secs(2),
+    )
+    .await;
+    // Requests sent before the render returned may still be accepted a little
+    // later, so the count is taken after a pause.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let during = flood.hits("/flood").len();
+    // The next render spins the event loop, which hands the finished page's
+    // queued loads to the servo-level delegate.
     let _ = render_page(
         url::Url::parse("data:text/plain,hi").unwrap(),
         Duration::from_secs(2),
     )
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = flood.hits("/flood").len();
+    crate::common::mark_public(&[]);
+    assert!(
+        during > 0,
+        "the flood never reached its server, so the test would be vacuous"
+    );
     assert_eq!(
-        flood_hits.load(Ordering::SeqCst),
+        after - during,
         0,
         "requests from a finished render reached the network"
     );

@@ -95,6 +95,8 @@ async fn render_scenarios() {
         pending_requests::page_requests_hold_settling_until_finished
     );
     scenario!(failed, ssrf::blocks_private_and_non_http_destinations);
+    scenario!(failed, ssrf::a_load_with_no_live_webview_is_cancelled);
+    scenario!(failed, ssrf::a_finished_render_makes_no_more_requests);
     scenario!(failed, ssrf::websocket_handshake_is_refused_in_default_mode);
     scenario!(failed, userinfo_top_level::top_level_userinfo_is_not_sent);
     cherrypi_fetch::shutdown_renderer();
