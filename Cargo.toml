@@ -9,7 +9,7 @@ readme = "README.md"
 description = "Render JavaScript-heavy web pages in Servo and return their visible text, as a library or a CLI"
 keywords = ["servo", "scraping", "headless", "spa", "mcp"]
 categories = ["command-line-utilities", "web-programming"]
-rust-version = "1.88.0"
+rust-version = "1.100.0"
 # Anchor every pattern with a leading slash. Cargo include patterns match at
 # any depth otherwise, so "README.md" would also ship plugins/README.md.
 include = [
