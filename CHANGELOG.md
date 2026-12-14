@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--ca-bundle <file>` (also on `cherrypi-fetch mcp`), the `CHERRYPI_FETCH_CA_BUNDLE` environment variable and `RendererConfig::ca_bundle` add a PEM file of root certificates to the system roots, for TLS-inspecting proxies such as Zscaler. Servo and the client for proxied same-origin requests trust the same set. A bundle that is missing, empty, not PEM or has a bad certificate is refused with the new `RenderError::InvalidCaBundle` (#32).
+
+### Changed
+
+- `RendererConfig` has a new `ca_bundle` field: code that builds it with a struct literal needs `..Default::default()` (#32).
+
 ### Security
 
 - WebSocket handshakes are refused unless private networks are allowed, closing a DNS-rebinding route past the address check (#33).

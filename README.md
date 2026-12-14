@@ -73,6 +73,7 @@ cherrypi-fetch --json --max-chars 20000 https://a.example/ https://b.example/
 | `--json` | off | One JSON object per URL (JSON Lines) instead of text |
 | `--max-chars <n>` | none | Keep at most this many characters of each page's text |
 | `--allow-private` | off | Allow loopback, private and link-local destinations (local testing) |
+| `--ca-bundle <file>` | none | PEM file of extra trusted root certificates (see [Behind Zscaler](#behind-zscaler-or-another-tls-inspecting-proxy)) |
 
 URLs are rendered one after another. Each one starts with no cookies, storage
 or cache left by the ones before it.
@@ -97,7 +98,8 @@ one was incomplete and none failed.
 Run `cherrypi-fetch mcp` as a stdio MCP server. Its `fetch_page` tool renders
 HTTP and HTTPS pages and returns their title and visible text. Private and
 loopback addresses are blocked by default; for local testing, start the server
-with `cherrypi-fetch mcp --allow-private`.
+with `cherrypi-fetch mcp --allow-private`. Behind a TLS-inspecting proxy, add
+`--ca-bundle <file>` (see below).
 
 The `max_chars` and `timeout_secs` arguments must be JSON numbers representable
 as finite doubles. Fractional parts below double precision are rounded.
@@ -171,6 +173,40 @@ With those installed, `cargo fmt --check`,
 `cargo publish --dry-run --locked` work (the same checks CI runs). The render
 tests need a GL implementation; on a headless machine set
 `LIBGL_ALWAYS_SOFTWARE=1` so Mesa uses its software rasterizer.
+
+## Behind Zscaler or another TLS-inspecting proxy
+
+A TLS-inspecting proxy re-signs every site with its own certificate authority.
+If your machine trusts that authority only in a file, pages fail with a
+certificate error. Give the file to cherrypi-fetch:
+
+```sh
+cherrypi-fetch --ca-bundle ~/zscaler-root.pem https://example.com/
+cherrypi-fetch mcp --ca-bundle ~/zscaler-root.pem
+# or, for both, without the flag:
+export CHERRYPI_FETCH_CA_BUNDLE=~/zscaler-root.pem
+```
+
+- The file is PEM and holds one or more certificates. The flag wins over the
+  variable; an empty variable counts as unset.
+- The bundle is **added** to the operating system's roots, never swapped in for
+  them, so public sites still validate.
+- Both of the renderer's TLS clients trust the same set: Servo, which loads
+  the page and its resources, and the client that fetches a page's same-origin
+  XHR and `fetch` requests.
+- A missing, empty or non-PEM file, or one with a certificate that does not
+  parse, is an error (`invalid CA bundle: <path>: <reason>`) before anything is
+  rendered. Nothing falls back silently.
+- `SSL_CERT_FILE` is not read by this crate. Your platform's certificate
+  library may still honour it, and it normally means *replace* the roots, which
+  is why this crate has its own variable.
+- There is no option to ignore certificate errors.
+- The Pi extension and the plugins' `.mcp.json` files have no option for it:
+  they start `cherrypi-fetch mcp`, which inherits `CHERRYPI_FETCH_CA_BUNDLE`
+  from the environment your agent runs in.
+
+From the library, set `RendererConfig::ca_bundle` to `Some(path)`. The library
+does not read the environment variable; the binary does.
 
 ## Why the default User-Agent claims Windows
 
