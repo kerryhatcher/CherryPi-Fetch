@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Proxied responses drop every RFC 9110 hop-by-hop header, including those named by `Connection` (#44).
 - Same-origin `EventSource` streams are left to Servo instead of being buffered by the proxy, so events arrive as they are sent (#35).
 
+### Fixed
+
+- A render thread stuck past a render's deadline no longer makes later renders wait for good. The stuck render and every render queued behind it fail with a message that says to restart, and `renderer_is_failed` reports it (#92).
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

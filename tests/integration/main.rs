@@ -33,12 +33,25 @@ mod redirect_xhr;
 mod ssrf;
 mod userinfo_top_level;
 
-/// Run one scenario in its own task, and record its name if it panicked.
+/// Longest one scenario may run. A scenario that hangs, for example behind a
+/// stuck render thread, then fails by name instead of holding CI until its job
+/// limit (#92).
+const SCENARIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Run one scenario in its own task, and record its name if it panicked or ran
+/// past [`SCENARIO_TIMEOUT`].
 macro_rules! scenario {
     ($failed:ident, $path:path) => {{
         let name = stringify!($path);
-        if tokio::spawn($path()).await.is_err() {
-            $failed.push(name);
+        let mut task = tokio::spawn($path());
+        match tokio::time::timeout(SCENARIO_TIMEOUT, &mut task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => $failed.push(name),
+            Err(_) => {
+                task.abort();
+                eprintln!("scenario {name} timed out after {SCENARIO_TIMEOUT:?}");
+                $failed.push(name);
+            }
         }
     }};
 }

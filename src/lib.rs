@@ -875,8 +875,88 @@ enum Lifecycle {
 const RENDERER_STOPPED: &str =
     "the Servo render thread stopped unexpectedly; restart cherrypi-fetch to render again";
 
+/// What a render reports once the render thread has missed a render's hard
+/// deadline. It is presumed stuck, and Servo cannot start again in this process.
+const RENDERER_WEDGED: &str =
+    "the Servo render thread is stuck and did not finish a render in time; \
+     restart cherrypi-fetch to render again";
+
 static RENDERER: Mutex<Lifecycle> = Mutex::new(Lifecycle::NotStarted);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// When the job the render thread is working on must have replied by: its
+/// start, its timeout and [`REPLY_SLACK`]. `None` while the thread is idle.
+/// A caller waiting for its own job to start uses this to tell a busy render
+/// thread from a stuck one.
+static BUSY_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A render thread that missed a deadline, kept so [`shutdown_renderer`] can
+/// still join it if it comes back.
+static WEDGED_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// How long [`shutdown_renderer`] waits for a stuck render thread to finish.
+const WEDGED_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+
+/// How often a caller waiting for its job to start checks for a stuck thread.
+const WATCHDOG_POLL: Duration = Duration::from_millis(100);
+
+/// Record the hard deadline of the job the render thread is working on, or
+/// `None` once it has replied.
+fn set_busy_until(until: Option<Instant>) {
+    if let Ok(mut guard) = BUSY_UNTIL.lock() {
+        *guard = until;
+    }
+}
+
+/// Whether the render thread is working on a job past that job's hard
+/// deadline.
+fn render_thread_overdue() -> bool {
+    BUSY_UNTIL
+        .lock()
+        .ok()
+        .and_then(|guard| *guard)
+        .is_some_and(|until| Instant::now() >= until)
+}
+
+/// Record that the render thread missed a render's hard deadline. Later renders
+/// fail at once instead of queueing behind it, and `renderer_is_failed` reports
+/// it, so a caller such as the MCP server can restart. Closing the job queue
+/// lets the thread end, and drop Servo, if it ever comes back.
+fn mark_renderer_wedged() {
+    let Ok(mut guard) = RENDERER.lock() else {
+        return;
+    };
+    let message = match &*guard {
+        // A thread that ended has died, not stalled.
+        Lifecycle::Running(thread) if thread.handle.is_finished() => RENDERER_STOPPED,
+        Lifecycle::Running(_) => RENDERER_WEDGED,
+        _ => return,
+    };
+    let previous = std::mem::replace(&mut *guard, Lifecycle::Failed(message.to_string()));
+    drop(guard);
+    tracing::error!("the render thread missed a render's deadline and is presumed stuck");
+    if let Lifecycle::Running(RenderThread { jobs, handle }) = previous {
+        drop(jobs);
+        if let Ok(mut wedged) = WEDGED_THREAD.lock() {
+            *wedged = Some(handle);
+        }
+    }
+}
+
+/// The failure a waiting caller reports, if the renderer has failed or the
+/// render thread is stuck on an earlier job.
+fn renderer_failure() -> Option<String> {
+    if render_thread_overdue() {
+        mark_renderer_wedged();
+    }
+    match RENDERER.lock() {
+        Ok(guard) => match &*guard {
+            Lifecycle::Failed(message) => Some(message.clone()),
+            _ => None,
+        },
+        Err(_) => None,
+    }
+}
 
 /// Whether the render thread has died, so no later render can succeed in this
 /// process. A caller such as the MCP server can use this to stop and be restarted.
@@ -966,7 +1046,21 @@ pub async fn render_page_with_format(
     })?;
     // Do not retain a sender while waiting: shutdown must be able to close the queue.
     drop(jobs);
-    let started_at = match start.await {
+    // Queue time does not count against the budget, but the wait is not
+    // unbounded: if the render thread is still on an earlier job past that
+    // job's hard deadline, it is stuck, and this job would never start (#92).
+    let mut start = start;
+    let started = loop {
+        tokio::select! {
+            started = &mut start => break started,
+            () = tokio::time::sleep(WATCHDOG_POLL) => {
+                if let Some(message) = renderer_failure() {
+                    return Err(RenderError::Failed(message));
+                }
+            }
+        }
+    };
+    let started_at = match started {
         Ok(started_at) => started_at,
         Err(_) => {
             return match result.await {
@@ -983,7 +1077,12 @@ pub async fn render_page_with_format(
         result,
     )
     .await
-    .map_err(|_| RenderError::Failed("render did not finish in time".into()))?
+    .map_err(|_| {
+        // The render thread missed this render's hard deadline, so it is stuck,
+        // and every job queued behind it would wait for good.
+        mark_renderer_wedged();
+        RenderError::Failed(RENDERER_WEDGED.to_string())
+    })?
     .map_err(|_| {
         // The reply was dropped unanswered, so the render thread died mid-render.
         mark_renderer_failed();
@@ -1051,6 +1150,20 @@ pub fn shutdown_renderer() {
         // Closing the channel makes the render thread leave its loop and drop Servo.
         drop(jobs);
         let _ = handle.join();
+    }
+    // A thread that missed a deadline may still finish. Wait a little for it,
+    // but never for good: it may be stuck in Servo.
+    let wedged = WEDGED_THREAD.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(handle) = wedged {
+        let until = Instant::now() + WEDGED_SHUTDOWN_WAIT;
+        while !handle.is_finished() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else {
+            tracing::warn!("the stuck render thread did not finish before shutdown");
+        }
     }
 }
 
@@ -1167,6 +1280,9 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             continue;
         }
         let started_at = Instant::now();
+        // Published before the caller learns the job started, so a caller
+        // queued behind this job can tell when this thread is stuck.
+        set_busy_until(Some(started_at + job.timeout + REPLY_SLACK));
         if let Some(started) = job.started.take() {
             let _ = started.send(started_at);
         }
@@ -1174,7 +1290,16 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
         if TEST_PANIC_NEXT_RENDER.swap(false, Ordering::SeqCst) {
             panic!("test-induced render thread panic");
         }
+        #[cfg(feature = "__test-hooks")]
+        if let Some(stall) = TEST_STALL_NEXT_RENDER
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take())
+        {
+            thread::sleep(stall);
+        }
         let result = render_one(&servo, &context, &job, started_at);
+        set_busy_until(None);
         let _ = job.reply.send(result);
     }
 }
@@ -2130,6 +2255,20 @@ static TEST_PANIC_NEXT_RENDER: std::sync::atomic::AtomicBool =
 #[cfg(feature = "__test-hooks")]
 pub fn test_panic_next_render() {
     TEST_PANIC_NEXT_RENDER.store(true, Ordering::SeqCst);
+}
+
+#[cfg(feature = "__test-hooks")]
+static TEST_STALL_NEXT_RENDER: Mutex<Option<Duration>> = Mutex::new(None);
+
+/// Makes the next render's render thread block for `stall` after the render
+/// has started, as a thread stuck in a call into Servo would. A test hook
+/// behind the non-default `__test-hooks` feature.
+#[cfg(feature = "__test-hooks")]
+#[doc(hidden)]
+pub fn test_stall_next_render(stall: Duration) {
+    if let Ok(mut guard) = TEST_STALL_NEXT_RENDER.lock() {
+        *guard = Some(stall);
+    }
 }
 #[cfg(feature = "__test-hooks")]
 static TEST_LOAD_CANCELS: AtomicU64 = AtomicU64::new(0);
