@@ -317,9 +317,10 @@ fn tool_error(message: impl Into<String>) -> CallToolResult {
 /// This ends the process itself rather than returning. The Tokio runtime waits
 /// for its blocking threads when `main` returns, and the thread reading stdin
 /// cannot be interrupted, so a signal with stdin still open would hang there.
-pub async fn serve_stdio(allow_private: bool) -> ! {
+pub async fn serve_stdio(allow_private: bool, ca_bundle: Option<std::path::PathBuf>) -> ! {
     if let Err(e) = cherrypi_fetch::configure(cherrypi_fetch::RendererConfig {
         allow_private_networks: allow_private,
+        ca_bundle,
         ..Default::default()
     }) {
         eprintln!("cherrypi-fetch: MCP configuration failed: {e}");

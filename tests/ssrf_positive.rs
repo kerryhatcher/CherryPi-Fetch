@@ -104,6 +104,7 @@ async fn fetches_private_subresources_when_allowed() {
     configure(RendererConfig {
         user_agent: "ssrf-positive/1.0".into(),
         allow_private_networks: true,
+        ..Default::default()
     })
     .unwrap();
 
