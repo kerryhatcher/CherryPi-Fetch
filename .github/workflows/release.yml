@@ -529,7 +529,8 @@ jobs:
       - name: Install npm with trusted publishing support
         # Trusted publishing needs npm 11.5.1 or later. Pin the version so a
         # newer npm release cannot change what this job runs.
-        run: npm install --global npm@11.6.2
+        # --ignore-scripts: npm's own package installs run no lifecycle scripts.
+        run: npm install --global --ignore-scripts npm@11.6.2
       - name: Dry run (pack the files npm would publish)
         # Runs for every tag. npm pack writes a tarball only in memory, so
         # this checks the package contents and publishes nothing.
