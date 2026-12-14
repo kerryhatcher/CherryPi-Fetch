@@ -1,16 +1,26 @@
 // Servo 0.8 installs user scripts only in the top-level document. Child inline
 // requests during parsing and cross-origin frames can escape parent attachment.
+//
+// Detectable: these wrappers are visible to page script. fetch.toString() is
+// not native code, and the prototype descriptors change, so bot-detection
+// scripts can notice them (see the README's Limitations section).
 (function () {
     var key = Symbol.for('cherrypi.fetch.pendingRequests');
     var completedKey = Symbol.for('cherrypi.fetch.completedRequests');
     var installerKey = Symbol.for('cherrypi.fetch.installTracker');
     var completed = 0;
+    // Windows this tracker installed itself, with each one's own pending counter.
+    // Page script cannot add to either, and no window property is read, so a key
+    // a page defines on its own frame is never trusted.
+    var installed = new WeakSet();
+    var counters = new WeakMap();
     try { Object.defineProperty(window, completedKey, { value: function () { return completed; } }); } catch (_) {}
     function install(window) {
     try {
-        if (window[key]) return;
+        if (installed.has(window)) return;
+        installed.add(window);
         var pending = 0;
-        Object.defineProperty(window, key, { value: function () { return pending; } });
+        counters.set(window, function () { return pending; });
         var networkStreams = new WeakSet();
         var networkReaders = new WeakSet();
         var networkResponses = new WeakSet();
@@ -186,8 +196,23 @@
             }
         } catch (_) {}
     }
+    // Sums the counters of tracker-installed frames only, walking the frame tree.
+    function trackedPending(win, seen, depth) {
+        if (depth > 32 || seen.indexOf(win) !== -1) return 0;
+        seen.push(win);
+        var total = 0;
+        try { if (installed.has(win)) total += counters.get(win)(); } catch (_) {}
+        try {
+            var frames = win.frames;
+            for (var i = 0; i < frames.length; i++) {
+                try { total += trackedPending(frames[i], seen, depth + 1); } catch (_) {}
+            }
+        } catch (_) {}
+        return total;
+    }
     function attachFrames() { attach(window, [], 0); }
     try { Object.defineProperty(window, installerKey, { value: attachFrames }); } catch (_) {}
+    try { Object.defineProperty(window, key, { value: function () { return trackedPending(window, [], 0); } }); } catch (_) {}
     install(window);
     // Capturing load reaches iframe elements; observe additions before their load.
     try {
