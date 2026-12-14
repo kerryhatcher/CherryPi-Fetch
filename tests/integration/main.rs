@@ -13,6 +13,7 @@
 //! set before the renderer starts). The `cli` tests run the binary as a
 //! subprocess, so they share this binary without touching the renderer.
 
+mod ca_bundle;
 mod cli;
 #[path = "../common/mod.rs"]
 mod common;

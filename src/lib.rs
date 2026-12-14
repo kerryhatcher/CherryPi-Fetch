@@ -53,7 +53,7 @@ use reqwest::header::{
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
 use servo::{
-    CookieSource, EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
+    CookieSource, EventLoopWaker, JSValue, LoadStatus, Opts, Preferences, RenderingContext, Servo,
     ServoBuilder, ServoDelegate, SoftwareRenderingContext, StorageType, UserContentManager,
     UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
 };
@@ -114,6 +114,10 @@ pub enum RenderError {
 
 static CONFIG: OnceLock<RendererConfig> = OnceLock::new();
 
+/// The certificates of the configured CA bundle, read and checked once by
+/// [`configure`]. Unset when there is no bundle.
+static CA_CERTS: OnceLock<Vec<CertificateDer<'static>>> = OnceLock::new();
+
 /// Set the renderer's settings for this process. Call it before the first
 /// render; without it, [`RendererConfig::default`] is used. Calling it again
 /// with the same settings is fine. Different settings, or any settings after a
@@ -122,10 +126,17 @@ pub fn configure(config: RendererConfig) -> Result<(), RenderError> {
     if config.user_agent.trim().is_empty() || HeaderValue::from_str(&config.user_agent).is_err() {
         return Err(RenderError::InvalidUserAgent);
     }
-    if let Some(path) = &config.ca_bundle {
-        load_ca_bundle(path)?;
-    }
-    let current = CONFIG.get_or_init(|| config.clone());
+    let mut ca_certs = match &config.ca_bundle {
+        Some(path) => Some(load_ca_bundle(path)?),
+        None => None,
+    };
+    let current = CONFIG.get_or_init(|| {
+        // Only the call that fixes the settings keeps the certificates.
+        if let Some(certs) = ca_certs.take() {
+            let _ = CA_CERTS.set(certs);
+        }
+        config.clone()
+    });
     if *current == config {
         Ok(())
     } else {
@@ -153,6 +164,43 @@ fn load_ca_bundle(path: &Path) -> Result<Vec<CertificateDer<'static>>, RenderErr
         return Err(invalid("no certificates found in the file".to_string()));
     }
     Ok(certs)
+}
+
+/// The TLS settings for a client that trusts `extra_roots` besides the
+/// operating system's roots. This is the construction Servo uses for its own
+/// connections (`Verifier::new_with_extra_roots` with the aws-lc-rs provider),
+/// so both clients accept the same certificates.
+fn tls_config_with_roots(
+    extra_roots: &[CertificateDer<'static>],
+) -> Result<rustls::ClientConfig, String> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
+        extra_roots.iter().cloned(),
+        provider.clone(),
+    )
+    .map_err(|e| format!("could not build the certificate verifier: {e}"))?;
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("could not build the TLS settings: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    // reqwest does not set these for settings it did not build.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// The TLS settings for the proxied requests when a CA bundle is configured,
+/// built once. `None` without a bundle, which leaves reqwest's own defaults.
+fn bundle_tls_config() -> Option<Result<rustls::ClientConfig, String>> {
+    static BUNDLE_TLS: OnceLock<Result<rustls::ClientConfig, String>> = OnceLock::new();
+    config().ca_bundle.as_ref()?;
+    let certs = CA_CERTS.get()?;
+    Some(
+        BUNDLE_TLS
+            .get_or_init(|| tls_config_with_roots(certs))
+            .clone(),
+    )
 }
 
 /// The settings in effect, fixing the defaults if none were configured.
@@ -982,7 +1030,17 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
         network_http_no_proxy: String::new(),
         ..Default::default()
     };
+    // Servo adds the bundle to the operating system's roots. It drops a file it
+    // cannot read without a word, which is why `configure` checked it.
+    let opts = Opts {
+        certificate_path: config()
+            .ca_bundle
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     let servo = ServoBuilder::default()
+        .opts(opts)
         .preferences(prefs)
         .event_loop_waker(Box::new(NoopWaker))
         .build();
@@ -1534,6 +1592,9 @@ fn pinned_client(url: &url::Url, addrs: &[IpAddr]) -> Result<reqwest::Client, St
         .timeout(REQUEST_TIMEOUT)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
+    if let Some(tls) = bundle_tls_config() {
+        builder = builder.use_preconfigured_tls(tls?);
+    }
     if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) {
         let sockets: Vec<std::net::SocketAddr> = addrs
             .iter()
