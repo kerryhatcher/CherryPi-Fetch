@@ -494,3 +494,94 @@ jobs:
         run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  # Publish the Pi package (plugins/pi, npm name cherrypi-fetch-pi) to npm.
+  # Every tag runs the dry run, which needs no npm credentials. Only a stable
+  # tag publishes. The publish step uses npm trusted publishing: npm trades
+  # this job's OIDC token for a short-lived credential, so no npm token is
+  # stored in the repository. --provenance attaches a signed attestation. The
+  # root package.json stays private and is only used by `pi install git:`.
+  #
+  # Before the first stable tag, the maintainer must add a trusted publisher
+  # for cherrypi-fetch-pi on npmjs.com: repository kerryhatcher/CherryPi-Fetch,
+  # workflow release.yml, environment release.
+  npm:
+    name: Publish to npm
+    needs: [verify, binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          # This job holds id-token: write, so it should not restore a
+          # package-manager cache: restored bytes are untrusted input.
+          package-manager-cache: false
+      - name: Install npm with trusted publishing support
+        # Trusted publishing needs npm 11.5.1 or later. Pin the version so a
+        # newer npm release cannot change what this job runs.
+        run: npm install --global npm@11.6.2
+      - name: Dry run (pack the files npm would publish)
+        # Runs for every tag. npm pack writes a tarball only in memory, so
+        # this checks the package contents and publishes nothing.
+        working-directory: plugins/pi
+        run: |
+          set -euo pipefail
+          npm pack --dry-run --json > "$RUNNER_TEMP/pack.json"
+          jq -e '[.[0].files[].path] as $paths
+            | ($paths | index("extensions/cherrypi-fetch.ts") != null)
+              and ($paths | index("package.json") != null)' "$RUNNER_TEMP/pack.json" > /dev/null || {
+            echo "::error::npm pack is missing the Pi extension or package.json"
+            exit 1
+          }
+          echo "npm pack dry run is complete."
+      - name: Check the package version matches the tag
+        if: needs.verify.outputs.prerelease == 'false'
+        working-directory: plugins/pi
+        run: |
+          set -euo pipefail
+          got="$(node -p "require('./package.json').version")"
+          if [ "$got" != "$VERSION" ]; then
+            echo "::error::plugins/pi/package.json is ${got}; stable release ${VERSION} needs an exact match"
+            exit 1
+          fi
+      - name: Check whether the version is already on npm
+        id: check
+        if: needs.verify.outputs.prerelease == 'false'
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          name="$(node -p "require('./plugins/pi/package.json').name")"
+          status="$(curl -sS --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 5 \
+            -o /dev/null -w '%{http_code}' \
+            -A "cherrypi-fetch release (${REPO})" \
+            "https://registry.npmjs.org/${name}/${VERSION}")"
+          case "$status" in
+            200)
+              echo "::notice::${name} ${VERSION} is already published; skipping"
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::unexpected HTTP ${status} from npm for ${name} ${VERSION}"
+              exit 1
+              ;;
+          esac
+      - name: Publish
+        if: needs.verify.outputs.prerelease == 'false' && steps.check.outputs.published == 'false'
+        working-directory: plugins/pi
+        # No NODE_AUTH_TOKEN and no .npmrc token: npm uses the job's OIDC
+        # token through trusted publishing.
+        run: npm publish --provenance --access public
