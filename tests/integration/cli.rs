@@ -62,6 +62,7 @@ fn renders_to_json_lines_and_reports_failures() {
             "--timeout",
             "30",
             "--allow-private",
+            "--allow-http",
             "--user-agent",
             "cli-test/1.0",
             "--max-chars",
@@ -113,7 +114,11 @@ fn rejects_max_chars_zero_like_the_mcp_tool() {
 fn blocks_private_addresses_by_default() {
     let url = serve();
 
-    let output = cherrypi_fetch().args(["--json", &url]).output().unwrap();
+    // http is on, so the refusal is for the address alone.
+    let output = cherrypi_fetch()
+        .args(["--json", "--allow-http", &url])
+        .output()
+        .unwrap();
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -129,7 +134,7 @@ fn blocks_private_addresses_by_default() {
     );
 
     let output = cherrypi_fetch()
-        .args(["--json", "--allow-private", &url])
+        .args(["--json", "--allow-private", "--allow-http", &url])
         .output()
         .unwrap();
     assert_eq!(
@@ -162,7 +167,7 @@ fn a_proxy_in_the_environment_is_ignored() {
     let url = serve();
     let output = cherrypi_fetch()
         .env("HTTP_PROXY", "http://127.0.0.1:1")
-        .args(["--json", &url])
+        .args(["--json", "--allow-http", &url])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -233,7 +238,7 @@ fn a_page_that_cannot_load_is_a_failed_render() {
     // Port 9 is a "bad port" that Servo refuses; the other is closed.
     for url in [closed_url(), "http://127.0.0.1:9/".to_string()] {
         let output = cherrypi_fetch()
-            .args(["--json", "--allow-private", &url])
+            .args(["--json", "--allow-private", "--allow-http", &url])
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -251,7 +256,7 @@ fn a_page_that_cannot_load_is_a_failed_render() {
 
     let url = closed_url();
     let output = cherrypi_fetch()
-        .args(["--allow-private", &url])
+        .args(["--allow-private", "--allow-http", &url])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -278,7 +283,7 @@ fn accepts_markdown_and_md_formats_in_text_and_json() {
     let url = serve();
     for (format, json) in [("markdown", false), ("md", false), ("markdown", true)] {
         let mut command = cherrypi_fetch();
-        command.args(["--allow-private", "--format", format]);
+        command.args(["--allow-private", "--allow-http", "--format", format]);
         if json {
             command.arg("--json");
         }
@@ -299,4 +304,28 @@ fn accepts_markdown_and_md_formats_in_text_and_json() {
         assert!(text.contains("cli-rendered-marker"));
         assert!(text.contains("# CLI heading"), "{text}");
     }
+}
+
+#[test]
+fn http_is_refused_by_default_and_allowed_with_the_flag() {
+    let url = serve();
+    // --allow-private alone does not turn http on.
+    let output = cherrypi_fetch()
+        .args(["--json", "--allow-private", &url])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("only https is allowed (use --allow-http)"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("cli-rendered-marker"), "{stdout}");
+
+    let output = cherrypi_fetch()
+        .args(["--json", "--allow-private", "--allow-http", &url])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("cli-rendered-marker"));
 }

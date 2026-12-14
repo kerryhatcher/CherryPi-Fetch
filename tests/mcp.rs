@@ -123,12 +123,9 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn start(allow_private: bool) -> Self {
+    fn start(args: &[&str]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cherrypi-fetch"));
-        command.arg("mcp");
-        if allow_private {
-            command.arg("--allow-private");
-        }
+        command.arg("mcp").args(args);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -261,8 +258,8 @@ fn parse_json_rpc(line: &str) -> Value {
 }
 
 /// Run the handshake the MCP lifecycle requires before any other request.
-fn start_session_with(allow_private: bool) -> Server {
-    let mut server = Server::start(allow_private);
+fn start_session_with(args: &[&str]) -> Server {
+    let mut server = Server::start(args);
     let init = server.request(
         "initialize",
         json!({
@@ -282,7 +279,8 @@ fn start_session_with(allow_private: bool) -> Server {
 }
 
 fn start_session() -> Server {
-    start_session_with(true)
+    // The local test servers are on loopback and speak plain http.
+    start_session_with(&["--allow-private", "--allow-http"])
 }
 
 fn call_fetch(server: &mut Server, arguments: Value) -> Value {
@@ -387,7 +385,8 @@ fn serves_tools_list_and_fetches_a_page_over_stdio() {
 #[test]
 fn loopback_is_blocked_by_default_and_allowed_with_flag() {
     let url = serve();
-    let mut blocked = start_session_with(false);
+    // http is on, so the refusal is for the address alone.
+    let mut blocked = start_session_with(&["--allow-http"]);
     let result = call_fetch(&mut blocked, json!({"url": url}));
     assert_eq!(result["isError"], true, "{result}");
     // Refused for its address, not for some other failure such as a Servo start error.
@@ -395,10 +394,43 @@ fn loopback_is_blocked_by_default_and_allowed_with_flag() {
     assert!(text.contains("non-public"), "{text}");
     assert_eq!(blocked.finish().code(), Some(0));
 
-    let mut allowed = start_session_with(true);
+    let mut allowed = start_session_with(&["--allow-private", "--allow-http"]);
     let result = call_fetch(&mut allowed, json!({"url": url}));
     assert_eq!(result["structuredContent"]["title"], "MCP Test", "{result}");
     assert_eq!(allowed.finish().code(), Some(0));
+}
+
+#[test]
+fn http_is_refused_unless_the_server_starts_with_allow_http() {
+    let url = serve();
+    let mut server = start_session_with(&["--allow-private"]);
+    let result = call_fetch(&mut server, json!({"url": url}));
+    assert_eq!(result["isError"], true, "{result}");
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("only https is allowed (use --allow-http)"),
+        "{text}"
+    );
+    assert_eq!(server.finish().code(), Some(0));
+
+    let mut server = start_session_with(&["--allow-private", "--allow-http"]);
+    let result = call_fetch(&mut server, json!({"url": url}));
+    assert_eq!(result["structuredContent"]["title"], "MCP Test", "{result}");
+    assert_eq!(server.finish().code(), Some(0));
+}
+
+#[test]
+fn the_tool_description_says_https_only() {
+    let mut server = start_session();
+    let listed = server.request("tools/list", json!({}));
+    let description = listed["result"]["tools"][0]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(description.contains("https only"), "{description}");
+    assert!(description.contains("--allow-http"), "{description}");
+    let schema = &listed["result"]["tools"][0]["inputSchema"]["properties"];
+    assert!(schema.get("allow_http").is_none(), "{schema}");
+    assert_eq!(server.finish().code(), Some(0));
 }
 
 #[test]
