@@ -1028,13 +1028,15 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             return;
         }
     };
-    let proxy = match proxy_runtime.block_on(guard_proxy::start(guard_proxy::Settings {
+    let proxy_settings = |refuse_all: bool| guard_proxy::Settings {
         allow_private: allow_private_networks(),
+        refuse_all,
         head_timeout: Duration::from_secs(10),
         check_timeout: REQUEST_TIMEOUT,
         connect_timeout: REQUEST_TIMEOUT,
         idle_timeout: Duration::from_secs(60),
-    })) {
+    };
+    let proxy = match proxy_runtime.block_on(guard_proxy::start(proxy_settings(false))) {
         Ok(proxy) => proxy,
         Err(e) => {
             let message = format!("failed to start the address-check proxy: {e}");
@@ -1042,6 +1044,23 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
                 let _ = job.reply.send(Err(message.clone()));
             }
             return;
+        }
+    };
+    // With http off, Servo's http proxy preference points at a second endpoint
+    // that refuses every CONNECT, so an http connection that slips past the
+    // scheme check still fails. https goes through the checking proxy above.
+    let http_proxy = if allow_http() {
+        None
+    } else {
+        match proxy_runtime.block_on(guard_proxy::start(proxy_settings(true))) {
+            Ok(proxy) => Some(proxy),
+            Err(e) => {
+                let message = format!("failed to start the http-refusing proxy: {e}");
+                for job in jobs {
+                    let _ = job.reply.send(Err(message.clone()));
+                }
+                return;
+            }
         }
     };
 
@@ -1052,7 +1071,7 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
     // check.
     let prefs = Preferences {
         user_agent: user_agent().to_string(),
-        network_http_proxy_uri: proxy.url(),
+        network_http_proxy_uri: http_proxy.as_ref().unwrap_or(&proxy).url(),
         network_https_proxy_uri: proxy.url(),
         network_http_no_proxy: String::new(),
         ..Default::default()

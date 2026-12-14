@@ -34,6 +34,9 @@ const CHUNK: usize = 16 * 1024;
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub allow_private: bool,
+    /// Answer every authorized CONNECT with 403, whatever its target. Used for
+    /// the endpoint Servo sends plain-http connections to when http is off.
+    pub refuse_all: bool,
     /// Time allowed for the client to send its request head.
     pub head_timeout: Duration,
     /// Time allowed for resolving and checking a destination.
@@ -155,6 +158,10 @@ async fn handle(mut stream: TcpStream, state: &State) {
     }
     if method != "CONNECT" {
         return reply(&mut stream, "405 Method Not Allowed", "Allow: CONNECT\r\n").await;
+    }
+    if state.settings.refuse_all {
+        tracing::debug!(target = %target, "the refusing guard proxy refused a connection");
+        return reply(&mut stream, "403 Forbidden", "").await;
     }
     let Some((host, port)) = parse_target(target) else {
         return reply(&mut stream, "400 Bad Request", "").await;
@@ -334,6 +341,7 @@ mod tests {
     fn settings(allow_private: bool) -> Settings {
         Settings {
             allow_private,
+            refuse_all: false,
             head_timeout: Duration::from_secs(2),
             check_timeout: Duration::from_secs(5),
             connect_timeout: Duration::from_secs(1),
@@ -389,6 +397,28 @@ mod tests {
             }
         });
         (port, hits)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusing_proxy_answers_403_to_every_authorized_connect() {
+        let (port, hits) = echo_server().await;
+        let proxy = start(Settings {
+            refuse_all: true,
+            ..settings(true)
+        })
+        .await
+        .unwrap();
+        let auth = basic_auth(&token_of(&proxy));
+        // Even a reachable, otherwise allowed target is refused, and never dialled.
+        let target = format!("127.0.0.1:{port}");
+        let status = status_of(&proxy, &connect_request(&target, &auth)).await;
+        assert!(status.starts_with("HTTP/1.1 403"), "got {status}");
+        let status = status_of(&proxy, &connect_request("93.184.216.34:80", &auth)).await;
+        assert!(status.starts_with("HTTP/1.1 403"), "got {status}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "the target was dialled");
+        // Authentication still comes first.
+        let status = status_of(&proxy, &connect_request(&target, "")).await;
+        assert!(status.starts_with("HTTP/1.1 407"), "got {status}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
