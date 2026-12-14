@@ -507,6 +507,10 @@ const MIN_SETTLE: Duration = Duration::from_secs(1);
 const NETWORK_QUIET: Duration = Duration::from_millis(1500);
 /// A text sample unanswered for this long means the page's scripts are stuck.
 const STALL_AFTER: Duration = Duration::from_secs(3);
+/// How far past the deadline the one Markdown conversion may still run, when the
+/// page only settles at the deadline. Kept under [`REPLY_SLACK`] so the caller
+/// still gets a reply.
+const MARKDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Grace period beyond the job's timeout for the render thread to reply.
 const REPLY_SLACK: Duration = Duration::from_secs(10);
 /// Largest response body accepted for a request made on the page's behalf.
@@ -629,6 +633,32 @@ static SNAPSHOT_SCRIPTS: std::sync::LazyLock<SnapshotScripts> = std::sync::LazyL
 
 fn snapshot_scripts() -> &'static SnapshotScripts {
     &SNAPSHOT_SCRIPTS
+}
+
+/// Run the Markdown conversion once on the page as it now stands. The wait spins
+/// the event loop so the reply can arrive. Returns the converted text, or `None`
+/// if the script failed or did not reply by `until`. Must run on the render
+/// thread, with no snapshot borrow held.
+fn convert_markdown(servo: &Servo, webview: &WebView, until: Instant) -> Option<String> {
+    let reply: Rc<RefCell<Option<Option<String>>>> = Rc::new(RefCell::new(None));
+    let shared = reply.clone();
+    webview.evaluate_javascript(&snapshot_scripts().markdown, move |result| {
+        *shared.borrow_mut() = Some(match result {
+            Ok(JSValue::Object(fields)) => Some(string_field(&fields, "text")),
+            _ => None,
+        });
+    });
+    loop {
+        let outcome = reply.borrow_mut().take();
+        if let Some(text) = outcome {
+            return text;
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        servo.spin_event_loop();
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Output representation of the rendered page.
@@ -1693,13 +1723,9 @@ fn render_one(
                 snapshot.borrow_mut().pending = true;
                 let generation = snapshot.borrow().generation;
                 let shared = snapshot.clone();
-                let scripts = snapshot_scripts();
-                let script = if job.format == OutputFormat::Markdown {
-                    &scripts.markdown
-                } else {
-                    &scripts.text
-                };
-                webview.evaluate_javascript(script, move |result| {
+                // Every sample uses the cheap innerText script, in both formats.
+                // The Markdown conversion runs once, after the loop.
+                webview.evaluate_javascript(&snapshot_scripts().text, move |result| {
                     let mut snap = shared.borrow_mut();
                     if snap.generation != generation {
                         return;
@@ -1763,6 +1789,19 @@ fn render_one(
         thread::sleep(Duration::from_millis(10));
     }
 
+    // Convert to Markdown once, from the page as it stands when sampling stops.
+    // This runs before the snapshot is borrowed: the conversion's wait spins the
+    // event loop, and a sample still in flight writes to the snapshot.
+    let markdown_body = if job.format == OutputFormat::Markdown
+        && !cancelled
+        && snapshot.borrow().samples > 0
+        && !snapshot.borrow().error_page
+    {
+        convert_markdown(servo, &webview, deadline + MARKDOWN_GRACE)
+    } else {
+        None
+    };
+
     let result = (|| {
         if cancelled {
             return Err("render cancelled".to_string());
@@ -1805,7 +1844,14 @@ fn render_one(
             });
         }
         let text = if job.format == OutputFormat::Markdown {
-            normalize_markdown(&sanitize_control(&snap.text.replace("\r\n", "\n")))
+            // No conversion means its script never replied in time, or the eval
+            // itself failed: the page's scripts are not responding.
+            let Some(converted) = markdown_body.as_deref() else {
+                return Err(format!(
+                    "page scripts stopped responding while converting it to Markdown (waited {secs})"
+                ));
+            };
+            normalize_markdown(&sanitize_control(&converted.replace("\r\n", "\n")))
         } else {
             normalize_text(&sanitize_control(&snap.text))
         };
@@ -2216,6 +2262,38 @@ mod tests {
             // The local test servers listen on 127.0.0.1.
             allow_private_networks: true,
         }
+    }
+
+    /// A large page in Markdown mode must not be reported as stalled. Sampling
+    /// runs the cheap text script, and the Markdown conversion runs once at the
+    /// end, so a slow conversion never leaves a sample unanswered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn large_markdown_page_is_not_reported_as_stalled() {
+        assert_eq!(configure(unit_test_config()), Ok(()));
+        let mut html = String::from("<html><head><title>Large page</title></head><body><main>");
+        for i in 0..20_000 {
+            html.push_str(&format!(
+                "<div class='row'><p>item {i} <a href='/x/{i}'>link {i}</a> <em>tag</em></p></div>"
+            ));
+        }
+        html.push_str("<p>end-marker</p></main></body></html>");
+        let page = render_page_with_format(
+            serve(Box::leak(html.into_boxed_str())),
+            Duration::from_secs(60),
+            OutputFormat::Markdown,
+        )
+        .await
+        .expect("large markdown render");
+        assert!(
+            page.text.contains("end-marker"),
+            "the page's content is missing: {:?}",
+            page.text.chars().take(200).collect::<String>()
+        );
+        let reason = page.incomplete.unwrap_or_default();
+        assert!(
+            !reason.contains("stopped responding"),
+            "large page reported as stalled: {reason}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

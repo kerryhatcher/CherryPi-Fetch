@@ -1,12 +1,20 @@
 (function (body) {
+    // One conversion reads each element's computed style at most once: allowed()
+    // and visible() both ask for it, and text nodes ask for their parent's.
+    var styles = new Map();
+    function style(n) {
+        var s = styles.get(n);
+        if (!s) { s = getComputedStyle(n); styles.set(n, s); }
+        return s;
+    }
     function attr(n, k) { try { return n.getAttribute(k) || ''; } catch (_) { return ''; } }
     function tag(n) { try { return (n.tagName || '').toLowerCase(); } catch (_) { return ''; } }
     function allowed(n) {
-        try { return !/^(script|style|noscript|template)$/.test(tag(n)) && !n.hasAttribute('hidden') && getComputedStyle(n).display !== 'none'; }
+        try { return !/^(script|style|noscript|template)$/.test(tag(n)) && !n.hasAttribute('hidden') && style(n).display !== 'none'; }
         catch (_) { return false; }
     }
     function visible(n) {
-        try { var v = getComputedStyle(n).visibility; return v !== 'hidden' && v !== 'collapse'; }
+        try { var v = style(n).visibility; return v !== 'hidden' && v !== 'collapse'; }
         catch (_) { return false; }
     }
     function escapeText(s) { return s.replace(/[\\*_`\[\]<>~#]/g, '\\$&'); }
