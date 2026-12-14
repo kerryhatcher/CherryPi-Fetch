@@ -212,9 +212,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Release builds start cold on purpose: only tag runs write these keys,
+      # and a cache saved from a tag is scoped to that tag, so no later run
+      # could restore it (#51).
       - uses: ./.github/actions/setup
         with:
           shared-key: release-${{ matrix.os }}-${{ matrix.target }}
+          cache: "false"
       # The plan's `verify` checks that need a build (clippy and the publish
       # dry run) run here, on one target, so `verify` stays a build-free gate.
       - name: Clippy
