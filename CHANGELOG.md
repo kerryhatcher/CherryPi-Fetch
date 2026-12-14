@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A page that floods requests (`setInterval(fetch, 0)`) no longer holds the render thread past the render's deadline: cookie reads and writes for proxied requests no longer wait on Servo's resource thread (#92).
 - A render thread stuck past a render's deadline no longer makes later renders wait for good. The stuck render and every render queued behind it fail with a message that says to restart, and `renderer_is_failed` reports it (#92).
 
 ## [0.3.0] - 2026-11-28

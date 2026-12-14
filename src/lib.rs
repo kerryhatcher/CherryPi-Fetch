@@ -1583,13 +1583,16 @@ impl Proxy {
         self.tasks.insert(id, handle);
     }
 
-    /// Answer the redirect chains' cookie requests from Servo's jar. Only this
-    /// thread may touch the jar.
+    /// Pass the redirect chains' cookie requests on to Servo's jar. Only this
+    /// thread may touch the jar. Nothing here waits for Servo: a read is
+    /// answered from a callback that a later `spin_event_loop` runs, so a page
+    /// that floods Servo's resource thread cannot hold the render loop past its
+    /// deadline (#92).
     fn serve_cookies(&mut self, servo: &Servo) {
         while let Ok(request) = self.cookie_rx.try_recv() {
             match request {
                 CookieRequest::Read { url, reply } => {
-                    let _ = reply.send(cookie_header(servo, &url));
+                    request_cookie_header(servo, &url, reply);
                 }
                 CookieRequest::Store { url, set_cookies } => {
                     store_set_cookies(servo, &url, &set_cookies);
@@ -1909,22 +1912,44 @@ fn set_cookie_values(headers: &HeaderMap) -> Vec<String> {
 /// Store `set_cookies`, received from `url`, in Servo's jar. Servo stores only
 /// the responses it fetched itself, so the cookies of a proxied response are
 /// stored here. Must run on the render thread.
+///
+/// The store is sent without waiting for it: Servo's synchronous form blocks
+/// until its resource thread answers, which a flooding page can delay without
+/// bound (#92). Every cookie operation goes to that one thread over one
+/// channel, in order, so a read or a request sent after this store still sees
+/// the stored cookie.
 fn store_set_cookies(servo: &Servo, url: &url::Url, set_cookies: &[String]) {
     for text in set_cookies {
         if let Ok(cookie) = cookie::Cookie::parse(text.clone()) {
-            servo
-                .site_data_manager()
-                .set_cookie_for_url(url.clone(), cookie.into_owned(), None);
+            servo.site_data_manager().set_cookie_for_url(
+                url.clone(),
+                cookie.into_owned(),
+                Some(Box::new(|| {})),
+            );
         }
     }
 }
 
-/// The `Cookie` header for a request to `url` from Servo's jar, or `None` if
-/// the jar has no cookies for it. Must run on the render thread.
-fn cookie_header(servo: &Servo, url: &url::Url) -> Option<String> {
-    let cookies = servo
-        .site_data_manager()
-        .cookies_for_url(url.clone(), CookieSource::HTTP);
+/// Ask Servo's jar for the `Cookie` header of a request to `url`, and send it,
+/// or `None` if the jar has no cookies for it, to `reply`. The answer arrives
+/// in a later `spin_event_loop`, so this never blocks. Must run on the render
+/// thread.
+fn request_cookie_header(
+    servo: &Servo,
+    url: &url::Url,
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
+) {
+    servo.site_data_manager().cookies_for_url_async(
+        url.clone(),
+        CookieSource::HTTP,
+        move |cookies| {
+            let _ = reply.send(cookie_header(&cookies));
+        },
+    );
+}
+
+/// The `Cookie` header for `cookies`, or `None` if there are none.
+fn cookie_header(cookies: &[cookie::Cookie<'static>]) -> Option<String> {
     if cookies.is_empty() {
         return None;
     }
@@ -1938,14 +1963,22 @@ fn cookie_header(servo: &Servo, url: &url::Url) -> Option<String> {
 /// Forget everything earlier renders left behind: cookies, web storage and
 /// cached responses. Each render then behaves like a first visit, so a site
 /// whose bot protection flagged one visit does not block every later one.
+///
+/// Only web storage is listed here, because listing cookies would wait on
+/// Servo's resource thread. The cookies are cleared without waiting: the clear
+/// is queued on that thread ahead of every request of the next page, so the
+/// page never sees an earlier render's cookies. Clearing the cache still waits,
+/// because Servo has no form of it that does not; the render watchdog covers
+/// it (#92).
 fn reset_site_state(servo: &Servo) {
-    let sites = servo.site_data_manager().site_data(StorageType::all());
+    let storage = StorageType::Local | StorageType::Session;
+    let sites = servo.site_data_manager().site_data(storage);
     let names: Vec<String> = sites.iter().map(|site| site.name()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    servo.site_data_manager().clear_site_data(&names, storage);
     servo
         .site_data_manager()
-        .clear_site_data(&names, StorageType::Local | StorageType::Session);
-    servo.site_data_manager().clear_cookies(None);
+        .clear_cookies(Some(Box::new(|| {})));
     servo.network_manager().clear_cache();
 }
 

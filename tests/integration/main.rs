@@ -17,6 +17,7 @@ mod ca_bundle;
 mod cli;
 #[path = "../common/mod.rs"]
 mod common;
+mod flood;
 mod pending_requests;
 mod proxy;
 mod redirect;
@@ -112,6 +113,7 @@ async fn render_scenarios() {
     scenario!(failed, ssrf::a_load_with_no_live_webview_is_cancelled);
     scenario!(failed, ssrf::a_finished_render_makes_no_more_requests);
     scenario!(failed, ssrf::websocket_handshake_is_refused_in_default_mode);
+    scenario!(failed, flood::a_fetch_flood_render_meets_its_deadline);
     scenario!(failed, userinfo_top_level::top_level_userinfo_is_not_sent);
     cherrypi_fetch::shutdown_renderer();
     assert!(
