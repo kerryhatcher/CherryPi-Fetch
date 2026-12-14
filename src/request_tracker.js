@@ -198,16 +198,19 @@
     }
     // Sums the counters of tracker-installed frames only, walking the frame tree.
     function trackedPending(win, seen, depth) {
-        if (depth > 32 || seen.indexOf(win) !== -1) return 0;
+        if (depth > 32 || seen.includes(win)) return 0;
         seen.push(win);
         var total = 0;
         try { if (installed.has(win)) total += counters.get(win)(); } catch (_) {}
         try {
-            var frames = win.frames;
-            for (var i = 0; i < frames.length; i++) {
-                try { total += trackedPending(frames[i], seen, depth + 1); } catch (_) {}
+            var frames = Array.prototype.slice.call(win.frames);
+            for (var frame of frames) {
+                try { total += trackedPending(frame, seen, depth + 1); } catch (_) {}
             }
-        } catch (_) {}
+        } catch (_) {
+            // A frame that cannot be read (for example a cross-origin one) has no
+            // counter this tracker can trust, so it adds nothing to the total.
+        }
         return total;
     }
     function attachFrames() { attach(window, [], 0); }
