@@ -240,6 +240,12 @@ captured no text, it fails (`ok:false`, exit 1).
   register a service worker, so that path is unverified.
 - **Not for CAPTCHA or login-walled pages.** A page that blocks automated
   browsers, or that needs a login, comes back blank or incomplete.
+- **The request tracker can be detected.** To see when a page has finished
+  loading, the renderer wraps `fetch`, the XHR methods, and the Response and
+  ReadableStream methods (`src/request_tracker.js`). Page script can see the
+  wrappers (for example, `fetch.toString()` is not native code, and the
+  prototype descriptors differ), so bot-detection scripts can notice them.
+  The wrappers are not hidden.
 - **Prebuilt archives are published for Linux x86_64 and ARM64 (glibc 2.35+),
   Apple-silicon macOS, and Windows x86_64 (ZIP).** Every other target builds
   from source.

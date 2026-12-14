@@ -43,6 +43,11 @@ pub async fn page_requests_hold_settling_until_finished() {
         "/stream-page" => Reply::html("<html><body>placeholder<script>window.addEventListener('load',function(){setTimeout(function(){fetch('/stream',{method:'POST'}).then(function(r){document.body.textContent='headers received';return r.text()}).then(function(t){document.body.textContent=t})},400)});</script></body></html>"),
         "/frame-page" => Reply::html("<html><body>parent<iframe src='/frame'></iframe></body></html>"),
         "/frame" => Reply::html("<html><body>frame<script>window.addEventListener('load',function(){setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){parent.document.body.append(t)})},400)});</script></body></html>"),
+        // The child frame defines the tracker's pending key itself, before the
+        // tracker reaches it, and reports 1000 forever. Its real fetch must
+        // still be the only thing that holds the render open.
+        "/spoof-frame-page" => Reply::html("<html><body>parent<iframe src='/spoof-frame'></iframe></body></html>"),
+        "/spoof-frame" => Reply::html("<html><body>spoofed frame<script>Object.defineProperty(window,Symbol.for('cherrypi.fetch.pendingRequests'),{value:function(){return 1000}});window.addEventListener('load',function(){setTimeout(function(){fetch('/slow',{method:'POST'}).then(function(r){return r.text()}).then(function(t){parent.document.body.append(t)})},400)});</script></body></html>"),
         "/reopen" => Reply::html("<html><body>placeholder<script>window.addEventListener('load',function(){setTimeout(function(){var x=new XMLHttpRequest();x.open('POST','/hang');x.send();x.open('GET','/unused');document.body.textContent='reopened'},400)});</script></body></html>"),
         "/invalid-open" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var caught=false,x=new XMLHttpRequest();x.open('POST','/slow');x.onload=function(){document.body.textContent=caught?'finished POST':'open did not throw'};x.send();try{x.open('CONNECT','/slow')}catch(e){caught=true;document.body.textContent='open rejected'}},400);</script></body></html>"),
         "/duplicate-send" => Reply::html("<html><body>placeholder<script>setTimeout(function(){var caught=false,x=new XMLHttpRequest();x.open('POST','/slow');x.onload=function(){document.body.textContent=caught?'finished POST':'send did not throw'};x.send();try{x.send()}catch(e){caught=true;document.body.textContent='send rejected'}},400);</script></body></html>"),
@@ -149,6 +154,7 @@ pub async fn page_requests_hold_settling_until_finished() {
         ("invalid-open", "finished POST"),
         ("duplicate-send", "finished POST"),
         ("frame-page", "finished POST"),
+        ("spoof-frame-page", "finished POST"),
         ("reopen", "reopened"),
     ] {
         let page = render_page(

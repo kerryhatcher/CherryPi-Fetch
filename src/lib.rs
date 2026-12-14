@@ -559,21 +559,15 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 /// including the lookup of the prototype methods they use. Page script can
 /// make any of those lookups throw. A failed fallback gives empty text, and the
 /// title survives either way.
+///
+/// Pending requests come from the tracker's own top-level counter, which sums
+/// only the frames the tracker installed itself (see `request_tracker.js`). Page
+/// script cannot add a frame to that sum by defining the key on its own window.
 const SNAPSHOT_SCRIPT: &str = "(function () {\
     var pending = 0, completed = 0;\
     try { var install = window[Symbol.for('cherrypi.fetch.installTracker')]; if (install) install(); } catch (_) {}\
     try { var finished = window[Symbol.for('cherrypi.fetch.completedRequests')]; if (finished) completed = finished(); } catch (_) {}\
-    var seen = [];\
-    function count(win, depth) {\
-        if (depth > 32 || seen.indexOf(win) !== -1) return;\
-        seen.push(win);\
-        try { var reader = win[Symbol.for('cherrypi.fetch.pendingRequests')]; if (reader) pending += reader(); } catch (_) {}\
-        try {\
-            var frames = win.frames;\
-            for (var i = 0; i < frames.length; i++) { try { count(frames[i], depth + 1); } catch (_) {} }\
-        } catch (_) {}\
-    }\
-    count(window, 0);\
+    try { var waiting = window[Symbol.for('cherrypi.fetch.pendingRequests')]; if (waiting) pending = waiting(); } catch (_) {}\
     var body = null, title = '';\
     try { body = document.body; } catch (_) {}\
     try { title = document.title; } catch (_) {}\
