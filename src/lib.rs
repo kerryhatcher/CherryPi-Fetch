@@ -1480,6 +1480,7 @@ impl Proxy {
             cookies: self.cookies.clone(),
             script_origin: url.origin(),
             check_addresses: !self.allow_private,
+            allow_http: allow_http(),
         };
         self.spawn_chain(load, url, chain);
     }
@@ -1583,6 +1584,9 @@ struct Chain {
     /// Whether each hop's address is checked. Off only with
     /// `allow_private_networks`, for local testing.
     check_addresses: bool,
+    /// Whether an `http:` hop may be requested. Every hop is checked, so one
+    /// that redirects from https to http is refused unless this is set.
+    allow_http: bool,
 }
 
 /// Follow `url`'s redirects ourselves, whatever the request, and return the
@@ -1597,7 +1601,7 @@ async fn fetch_redirect_chain(url: url::Url, chain: Chain) -> ProxyResult {
         if url.origin() != chain.script_origin {
             return Err("a script request was redirected to another origin".to_string());
         }
-        check_scheme(&url, allow_http())?;
+        check_scheme(&url, chain.allow_http)?;
         let addrs = if chain.check_addresses {
             check_destination(&url).await?
         } else {
@@ -3039,6 +3043,7 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             cookies: CookieLink(cookie_tx),
             script_origin: url.origin(),
             check_addresses: true,
+            allow_http: true,
         };
         let result = fetch_redirect_chain(url, chain).await;
 
@@ -3053,6 +3058,59 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             vec!["/first".to_string()],
             "the rebound hop reached the listener"
         );
+    }
+
+    /// A redirect chain refuses an http hop when http is off, before it connects.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_chain_refuses_an_http_hop_unless_http_is_allowed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        assert_eq!(configure(unit_test_config()), Ok(()));
+        // reqwest needs a process-wide TLS provider, as the render thread installs.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (cookie_tx, cookie_rx) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok(request) = cookie_rx.recv() {
+                if let CookieRequest::Read { reply, .. } = request {
+                    let _ = reply.send(None);
+                }
+            }
+        });
+        let chain = |allow_http| {
+            let url = url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            let chain = Chain {
+                headers: HeaderMap::new(),
+                cookies: CookieLink(cookie_tx.clone()),
+                script_origin: url.origin(),
+                check_addresses: false,
+                allow_http,
+            };
+            (url, chain)
+        };
+        let (url, refused) = chain(false);
+        let err = fetch_redirect_chain(url, refused)
+            .await
+            .err()
+            .expect("an http hop is refused by default");
+        assert!(err.contains("only https is allowed"), "{err}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let (url, allowed) = chain(true);
+        let result = fetch_redirect_chain(url, allowed).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

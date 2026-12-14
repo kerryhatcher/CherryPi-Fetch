@@ -31,7 +31,7 @@ mod mcp;
     subcommand_negates_reqs = true
 )]
 struct Args {
-    /// http(s) URLs to render, one after another
+    /// https URLs to render, one after another (http needs --allow-http)
     #[arg(required = true)]
     urls: Vec<String>,
 
@@ -63,6 +63,11 @@ struct Args {
     /// non-public addresses. Use it only for local testing.
     #[arg(long)]
     allow_private: bool,
+
+    /// Allow plain http:// URLs, for the page and everything it requests.
+    /// Only https is allowed by default.
+    #[arg(long)]
+    allow_http: bool,
 
     /// Keep at most this many characters of each page's text (at least 1)
     #[arg(long, value_parser = parse_max_chars)]
@@ -122,6 +127,9 @@ enum Command {
         /// roots. Without it, CHERRYPI_FETCH_CA_BUNDLE is used.
         #[arg(long, value_name = "FILE")]
         ca_bundle: Option<PathBuf>,
+        /// Allow plain http:// URLs. Only https is allowed by default
+        #[arg(long)]
+        allow_http: bool,
     },
 }
 
@@ -177,12 +185,13 @@ async fn main() -> ExitCode {
     #[cfg(feature = "mcp")]
     if let Some(Command::Mcp {
         allow_private,
+        allow_http,
         ca_bundle,
     }) = args.command
     {
         let ca_bundle = resolve_ca_bundle(ca_bundle, std::env::var_os(CA_BUNDLE_ENV));
         // Never returns: it exits the process once the server has stopped.
-        mcp::serve_stdio(allow_private, ca_bundle).await;
+        mcp::serve_stdio(allow_private, allow_http, ca_bundle).await;
     }
     // `mcp` only works on its own. After options, clap reads it as a URL, so say what happened.
     #[cfg(feature = "mcp")]
@@ -199,6 +208,7 @@ async fn main() -> ExitCode {
     if let Err(e) = cherrypi_fetch::configure(RendererConfig {
         user_agent: args.user_agent.clone(),
         allow_private_networks: args.allow_private,
+        allow_http: args.allow_http,
         ca_bundle: resolve_ca_bundle(args.ca_bundle.clone(), std::env::var_os(CA_BUNDLE_ENV)),
     }) {
         eprintln!("cherrypi-fetch: {e}");
@@ -209,7 +219,7 @@ async fn main() -> ExitCode {
     let mut worst = Outcome::Complete;
     for (index, raw) in args.urls.iter().enumerate() {
         let started = Instant::now();
-        let (result, display) = match parse_url(raw) {
+        let (result, display) = match parse_url(raw, args.allow_http) {
             Ok(url) => {
                 let display = url.to_string();
                 let result =
@@ -257,18 +267,25 @@ fn init_logging() {
         .init();
 }
 
-fn parse_url(raw: &str) -> Result<url::Url, String> {
+fn parse_url(raw: &str, allow_http: bool) -> Result<url::Url, String> {
     let url = url::Url::parse(raw).map_err(|e| format!("invalid URL: {e}"))?;
+    // Never send user:pass@ to the host, or print it in an error.
+    let url = cherrypi_fetch::strip_userinfo(url);
     match url.scheme() {
-        "http" | "https" => {}
+        "https" => {}
+        "http" if allow_http => {}
+        "http" => {
+            return Err(format!(
+                "refusing {url}: only https is allowed (use --allow-http)"
+            ));
+        }
         other => {
             return Err(format!(
-                "unsupported URL scheme {other:?}: use http or https"
+                "unsupported URL scheme {other:?}: use https (or http with --allow-http)"
             ));
         }
     }
-    // Never send user:pass@ to the host.
-    Ok(cherrypi_fetch::strip_userinfo(url))
+    Ok(url)
 }
 
 /// Redact any userinfo from a URL for display. A URL that cannot be parsed is
@@ -354,11 +371,46 @@ mod tests {
 
     #[test]
     fn rejects_non_http_urls() {
-        assert!(parse_url("https://example.com/").is_ok());
-        assert!(parse_url("file:///etc/passwd")
+        assert!(parse_url("https://example.com/", false).is_ok());
+        assert!(parse_url("file:///etc/passwd", false)
             .unwrap_err()
             .contains("scheme"));
-        assert!(parse_url("not a url").unwrap_err().contains("invalid URL"));
+        assert!(parse_url("not a url", false)
+            .unwrap_err()
+            .contains("invalid URL"));
+    }
+
+    #[test]
+    fn refuses_http_urls_unless_allowed() {
+        assert_eq!(
+            parse_url("http://example.com/a", false).unwrap_err(),
+            "refusing http://example.com/a: only https is allowed (use --allow-http)"
+        );
+        // The message never carries credentials.
+        assert!(!parse_url("http://user:pw@example.com/", false)
+            .unwrap_err()
+            .contains("pw"));
+        assert!(parse_url("http://example.com/a", true).is_ok());
+        assert!(parse_url("ftp://example.com/", true).is_err());
+    }
+
+    #[test]
+    fn allow_http_is_off_by_default_and_independent_of_allow_private() {
+        let args = Args::try_parse_from(["cherrypi-fetch", "https://a.test/"]).unwrap();
+        assert!(!args.allow_http);
+        let args =
+            Args::try_parse_from(["cherrypi-fetch", "--allow-http", "https://a.test/"]).unwrap();
+        assert!(args.allow_http);
+        assert!(
+            !args.allow_private,
+            "--allow-http does not imply --allow-private"
+        );
+        let args =
+            Args::try_parse_from(["cherrypi-fetch", "--allow-private", "https://a.test/"]).unwrap();
+        assert!(
+            !args.allow_http,
+            "--allow-private does not imply --allow-http"
+        );
     }
 
     #[test]
@@ -373,6 +425,7 @@ mod tests {
                 args.command,
                 Some(Command::Mcp {
                     allow_private: false,
+                    allow_http: false,
                     ca_bundle: None
                 })
             ));
@@ -381,6 +434,16 @@ mod tests {
                 args.command,
                 Some(Command::Mcp {
                     allow_private: true,
+                    allow_http: false,
+                    ca_bundle: None
+                })
+            ));
+            let args = Args::try_parse_from(["cherrypi-fetch", "mcp", "--allow-http"]).unwrap();
+            assert!(matches!(
+                args.command,
+                Some(Command::Mcp {
+                    allow_private: false,
+                    allow_http: true,
                     ca_bundle: None
                 })
             ));
