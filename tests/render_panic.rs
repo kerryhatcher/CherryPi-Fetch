@@ -36,6 +36,7 @@ fn serve() -> String {
 async fn a_render_thread_panic_is_reported_and_marks_the_renderer_failed() {
     configure(RendererConfig {
         allow_private_networks: true,
+        allow_http: true,
         ..Default::default()
     })
     .unwrap();

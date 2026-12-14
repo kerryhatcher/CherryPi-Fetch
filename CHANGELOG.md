@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `RendererConfig` has a new `ca_bundle` field: code that builds it with a struct literal needs `..Default::default()` (#32).
+- **Breaking:** plain `http:` is refused everywhere by default: the input URL, redirect hops, script requests, subresources and WebSockets. The error reads `refusing http://…: only https is allowed (use --allow-http)`. The new `--allow-http` flag (CLI and `cherrypi-fetch mcp`) and `RendererConfig::allow_http` turn it back on; `--allow-private` does not imply it. The `fetch_page` tool has no per-call option, and the Pi extension refuses `http:` with the same message. Callers of `RendererConfig` that build it with a struct literal must add `allow_http`. With http off, Servo's http proxy setting points at an endpoint that refuses every `CONNECT` (#31).
 
 ### Breaking
 

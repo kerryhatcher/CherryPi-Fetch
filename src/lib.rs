@@ -78,6 +78,9 @@ pub struct RendererConfig {
     /// system's roots for every TLS connection, for a TLS-inspecting proxy.
     /// [`configure`] reads and checks it. `None` trusts the system roots only.
     pub ca_bundle: Option<PathBuf>,
+    /// Allow plain `http:` URLs, for the input URL, redirects and every
+    /// request the page makes. Off by default: only `https:` is fetched.
+    pub allow_http: bool,
 }
 
 impl Default for RendererConfig {
@@ -86,6 +89,7 @@ impl Default for RendererConfig {
             user_agent: DEFAULT_USER_AGENT.to_string(),
             allow_private_networks: false,
             ca_bundle: None,
+            allow_http: false,
         }
     }
 }
@@ -248,6 +252,10 @@ fn allow_private_networks() -> bool {
     config().allow_private_networks
 }
 
+fn allow_http() -> bool {
+    config().allow_http
+}
+
 /// Whether `ip` is a public destination. Loopback, private, link-local,
 /// unspecified, broadcast, shared (CGNAT), documentation, benchmarking and
 /// multicast addresses are not public, and an IPv4-mapped IPv6 address is
@@ -382,15 +390,20 @@ fn is_opaque_scheme(scheme: &str) -> bool {
     matches!(scheme, "data" | "blob" | "about")
 }
 
-/// Refuse a URL whose scheme is not http(s) or a source of local content, so
-/// `file:` and friends are never fetched.
-fn check_scheme(url: &url::Url) -> Result<(), String> {
+/// Refuse a URL whose scheme is not https or a source of local content, so
+/// `file:` and friends are never fetched. Plain `http:` is refused too unless
+/// `allow_http` is set. This is the one place the scheme policy lives: the
+/// input URL, every redirect hop, proxied script requests, subresources and
+/// WebSockets (which Servo rewrites from `ws:` to `http:`) all pass through it.
+fn check_scheme(url: &url::Url, allow_http: bool) -> Result<(), String> {
     match url.scheme() {
-        "http" | "https" => Ok(()),
-        scheme if is_opaque_scheme(scheme) => Ok(()),
-        scheme => Err(format!(
-            "refusing a {scheme}: URL: only http and https are allowed"
+        "https" => Ok(()),
+        "http" if allow_http => Ok(()),
+        "http" => Err(format!(
+            "refusing {url}: only https is allowed (use --allow-http)"
         )),
+        scheme if is_opaque_scheme(scheme) => Ok(()),
+        scheme => Err(format!("refusing a {scheme}: URL: only https is allowed")),
     }
 }
 
@@ -452,7 +465,7 @@ pub(crate) async fn check_host(
 }
 
 /// Refuse a URL whose host is not public, and return the addresses it
-/// resolved to. A URL with no host, such as a `data:` URL, resolves to nothing.
+/// resolved to. The caller checks the scheme first. A URL with no host, such as a `data:` URL, resolves to nothing.
 async fn check_destination(url: &url::Url) -> Result<Vec<IpAddr>, String> {
     check_destination_with(url, false).await
 }
@@ -461,7 +474,6 @@ async fn check_destination_with(
     url: &url::Url,
     allow_private: bool,
 ) -> Result<Vec<IpAddr>, String> {
-    check_scheme(url)?;
     let Some(host) = url.host_str() else {
         return Ok(Vec::new());
     };
@@ -904,7 +916,7 @@ pub async fn render_page_with_format(
     // Address checking consumes part of the budget, but queue time does not.
     let deadline = Instant::now() + timeout;
     let url = strip_userinfo(url);
-    if let Err(e) = check_scheme(&url) {
+    if let Err(e) = check_scheme(&url, allow_http()) {
         return Err(RenderError::Failed(e));
     }
     if !allow_private_networks() {
@@ -1055,13 +1067,15 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             return;
         }
     };
-    let proxy = match proxy_runtime.block_on(guard_proxy::start(guard_proxy::Settings {
+    let proxy_settings = |refuse_all: bool| guard_proxy::Settings {
         allow_private: allow_private_networks(),
+        refuse_all,
         head_timeout: Duration::from_secs(10),
         check_timeout: REQUEST_TIMEOUT,
         connect_timeout: REQUEST_TIMEOUT,
         idle_timeout: Duration::from_secs(60),
-    })) {
+    };
+    let proxy = match proxy_runtime.block_on(guard_proxy::start(proxy_settings(false))) {
         Ok(proxy) => proxy,
         Err(e) => {
             let message = format!("failed to start the address-check proxy: {e}");
@@ -1069,6 +1083,23 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
                 let _ = job.reply.send(Err(message.clone().into()));
             }
             return;
+        }
+    };
+    // With http off, Servo's http proxy preference points at a second endpoint
+    // that refuses every CONNECT, so an http connection that slips past the
+    // scheme check still fails. https goes through the checking proxy above.
+    let http_proxy = if allow_http() {
+        None
+    } else {
+        match proxy_runtime.block_on(guard_proxy::start(proxy_settings(true))) {
+            Ok(proxy) => Some(proxy),
+            Err(e) => {
+                let message = format!("failed to start the http-refusing proxy: {e}");
+                for job in jobs {
+                    let _ = job.reply.send(Err(message.clone()));
+                }
+                return;
+            }
         }
     };
 
@@ -1079,7 +1110,7 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
     // check.
     let prefs = Preferences {
         user_agent: user_agent().to_string(),
-        network_http_proxy_uri: proxy.url(),
+        network_http_proxy_uri: http_proxy.as_ref().unwrap_or(&proxy).url(),
         network_https_proxy_uri: proxy.url(),
         network_http_no_proxy: String::new(),
         ..Default::default()
@@ -1373,7 +1404,7 @@ impl Proxy {
         let url = load.request.url.clone().into_url();
         // Only http(s), data, blob and about are ever allowed; anything else
         // is refused before Servo can fetch it.
-        if let Err(e) = check_scheme(&url) {
+        if let Err(e) = check_scheme(&url, allow_http()) {
             tracing::debug!(host = %url.host_str().unwrap_or_default(), error = %e, "blocked a non-http scheme");
             cancel_load(load);
             return;
@@ -1490,6 +1521,7 @@ impl Proxy {
             cookies: self.cookies.clone(),
             script_origin: url.origin(),
             check_addresses: !self.allow_private,
+            allow_http: allow_http(),
         };
         self.spawn_chain(load, url, chain);
     }
@@ -1593,6 +1625,9 @@ struct Chain {
     /// Whether each hop's address is checked. Off only with
     /// `allow_private_networks`, for local testing.
     check_addresses: bool,
+    /// Whether an `http:` hop may be requested. Every hop is checked, so one
+    /// that redirects from https to http is refused unless this is set.
+    allow_http: bool,
 }
 
 /// Follow `url`'s redirects ourselves, whatever the request, and return the
@@ -1607,10 +1642,10 @@ async fn fetch_redirect_chain(url: url::Url, chain: Chain) -> ProxyResult {
         if url.origin() != chain.script_origin {
             return Err("a script request was redirected to another origin".to_string());
         }
+        check_scheme(&url, chain.allow_http)?;
         let addrs = if chain.check_addresses {
             check_destination(&url).await?
         } else {
-            check_scheme(&url)?;
             Vec::new()
         };
         let client = pinned_client(&url, &addrs)?;
@@ -2433,6 +2468,7 @@ mod tests {
             // The local test servers listen on 127.0.0.1.
             allow_private_networks: true,
             ca_bundle: None,
+            allow_http: true,
         }
     }
 
@@ -2478,6 +2514,7 @@ mod tests {
                 user_agent: "bad\nagent".into(),
                 allow_private_networks: true,
                 ca_bundle: None,
+                allow_http: true,
             }),
             Err(RenderError::InvalidUserAgent)
         );
@@ -2925,16 +2962,15 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
     }
 
     #[test]
-    fn allows_only_http_and_opaque_schemes() {
+    fn allows_only_https_and_opaque_schemes_by_default() {
         for url in [
-            "http://example.com/",
             "https://example.com/",
             "data:text/plain,hi",
             "blob:https://example.com/x",
             "about:blank",
         ] {
             assert!(
-                check_scheme(&url::Url::parse(url).unwrap()).is_ok(),
+                check_scheme(&url::Url::parse(url).unwrap(), false).is_ok(),
                 "{url} should be allowed"
             );
         }
@@ -2944,10 +2980,36 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             "ws://example.com/",
         ] {
             assert!(
-                check_scheme(&url::Url::parse(url).unwrap()).is_err(),
+                check_scheme(&url::Url::parse(url).unwrap(), false).is_err(),
                 "{url} should be refused"
             );
         }
+    }
+
+    #[test]
+    fn refuses_http_unless_it_is_allowed() {
+        let url = url::Url::parse("http://example.com/page").unwrap();
+        assert_eq!(
+            check_scheme(&url, false),
+            Err(
+                "refusing http://example.com/page: only https is allowed (use --allow-http)"
+                    .to_string()
+            )
+        );
+        assert_eq!(check_scheme(&url, true), Ok(()));
+        // Opting in to http does not open any other scheme.
+        let file = url::Url::parse("file:///etc/passwd").unwrap();
+        assert!(check_scheme(&file, true).is_err());
+    }
+
+    #[test]
+    fn http_is_off_by_default_and_part_of_the_config_identity() {
+        assert!(!RendererConfig::default().allow_http);
+        let on = RendererConfig {
+            allow_http: true,
+            ..Default::default()
+        };
+        assert_ne!(on, RendererConfig::default());
     }
 
     #[test]
@@ -3040,6 +3102,7 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             cookies: CookieLink(cookie_tx),
             script_origin: url.origin(),
             check_addresses: true,
+            allow_http: true,
         };
         let result = fetch_redirect_chain(url, chain).await;
 
@@ -3054,6 +3117,59 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             vec!["/first".to_string()],
             "the rebound hop reached the listener"
         );
+    }
+
+    /// A redirect chain refuses an http hop when http is off, before it connects.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_chain_refuses_an_http_hop_unless_http_is_allowed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        assert_eq!(configure(unit_test_config()), Ok(()));
+        // reqwest needs a process-wide TLS provider, as the render thread installs.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (cookie_tx, cookie_rx) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok(request) = cookie_rx.recv() {
+                if let CookieRequest::Read { reply, .. } = request {
+                    let _ = reply.send(None);
+                }
+            }
+        });
+        let chain = |allow_http| {
+            let url = url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            let chain = Chain {
+                headers: HeaderMap::new(),
+                cookies: CookieLink(cookie_tx.clone()),
+                script_origin: url.origin(),
+                check_addresses: false,
+                allow_http,
+            };
+            (url, chain)
+        };
+        let (url, refused) = chain(false);
+        let err = fetch_redirect_chain(url, refused)
+            .await
+            .err()
+            .expect("an http hop is refused by default");
+        assert!(err.contains("only https is allowed"), "{err}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let (url, allowed) = chain(true);
+        let result = fetch_redirect_chain(url, allowed).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

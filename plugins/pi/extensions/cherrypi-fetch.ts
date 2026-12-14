@@ -40,7 +40,7 @@ type FetchRecord = {
 
 const parameters = Type.Object({
   url: Type.String({
-    description: "http or https URL to render",
+    description: "https URL to render (plain http is refused)",
   }),
   format: Type.Optional(Type.Union([Type.Literal("text"), Type.Literal("markdown")], { default: "text" })),
   timeout_secs: Type.Optional(
@@ -69,9 +69,17 @@ function checkUrl(raw: string): void {
   } catch {
     throw new Error(`Not a valid URL: ${raw}`);
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
+  if (url.protocol === "http:") {
+    // Plain http is refused unless the CLI runs with --allow-http, and this
+    // extension never passes it. Same text as the CLI.
+    // Never echo credentials back in the message.
+    url.username = "";
+    url.password = "";
+    throw new Error(`refusing ${url.href}: only https is allowed (use --allow-http)`);
+  }
+  if (url.protocol !== "https:") {
     throw new Error(
-      `Unsupported URL scheme ${url.protocol.replace(/:$/, "")}: use http or https.`,
+      `Unsupported URL scheme ${url.protocol.replace(/:$/, "")}: use https.`,
     );
   }
 }

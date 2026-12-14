@@ -73,6 +73,7 @@ cherrypi-fetch --json --max-chars 20000 https://a.example/ https://b.example/
 | `--json` | off | One JSON object per URL (JSON Lines) instead of text |
 | `--max-chars <n>` | none | Keep at most this many characters of each page's text |
 | `--allow-private` | off | Allow loopback, private and link-local destinations (local testing) |
+| `--allow-http` | off | Allow plain `http:` URLs. Without it only `https:` is fetched, including redirects and subresources. Independent of `--allow-private`: local testing against `http://127.0.0.1` needs both |
 | `--ca-bundle <file>` | none | PEM file of extra trusted root certificates (see [Behind Zscaler](#behind-zscaler-or-another-tls-inspecting-proxy)) |
 
 URLs are rendered one after another. Each one starts with no cookies, storage
@@ -96,9 +97,12 @@ one was incomplete and none failed.
 ## MCP server
 
 Run `cherrypi-fetch mcp` as a stdio MCP server. Its `fetch_page` tool renders
-HTTP and HTTPS pages and returns their title and visible text. Private and
-loopback addresses are blocked by default; for local testing, start the server
-with `cherrypi-fetch mcp --allow-private`. Behind a TLS-inspecting proxy, add
+HTTPS pages and returns their title and visible text. Plain `http:` is refused
+unless the server starts with `cherrypi-fetch mcp --allow-http`; the tool has no
+per-call option, so the model cannot relax this. Private and loopback addresses
+are blocked by default; for local testing, start the server with
+`cherrypi-fetch mcp --allow-private`. The two flags are independent, so
+`http://127.0.0.1` needs both. Behind a TLS-inspecting proxy, add
 `--ca-bundle <file>` (see below).
 
 The `max_chars` and `timeout_secs` arguments must be JSON numbers representable
@@ -220,15 +224,23 @@ captured no text, it fails (`ok:false`, exit 1).
 
 ## Limitations
 
-- **Private addresses are refused by default.** Only `http` and `https` are
-  fetched (`data`, `blob` and `about` are allowed locally; everything else,
-  including `file:`, is refused). The page and every resource it loads must
+- **Plain http is refused by default.** Only `https` is fetched, for the input
+  URL, every redirect hop, script requests, subresources and WebSockets
+  (`data`, `blob` and `about` are allowed locally; everything else, including
+  `file:`, is refused). The error reads `refusing http://…: only https is
+  allowed (use --allow-http)`. `--allow-http` (or
+  `RendererConfig::allow_http`, `cherrypi-fetch mcp --allow-http`) turns it back
+  on; `--allow-private` does not imply it. With http off, Servo's http proxy
+  setting points at an endpoint that refuses every `CONNECT`, so a connection
+  that slips past the scheme check still fails. Plain `http://` input is not
+  upgraded to `https://`.
+- **Private addresses are refused by default.** The page and every resource it loads must
   resolve to a public address. Loopback, private and link-local addresses
   (including cloud metadata services such as 169.254.169.254) are blocked, and
   `user:pass@` is stripped from the initial URL. Use `--allow-private` (or
   `RendererConfig::allow_private_networks`) only for local testing.
 - **Servo's own connections go through a checking proxy.** Servo sends every
-  http and https connection through a proxy that this crate runs on
+  https connection (and, with `--allow-http`, every http one) through a proxy that this crate runs on
   `127.0.0.1`. It checks each destination when it connects, and connects only
   to the addresses it checked, so a second DNS answer cannot move a connection
   to a private address (DNS rebinding). Redirects are followed by Servo, and
