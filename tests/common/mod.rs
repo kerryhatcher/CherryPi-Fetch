@@ -200,6 +200,7 @@ pub fn setup() {
     configure(RendererConfig {
         user_agent: "redirect-test/1.0".into(),
         allow_private_networks: false,
+        allow_http: true,
         ..Default::default()
     })
     .expect("configure the renderer");

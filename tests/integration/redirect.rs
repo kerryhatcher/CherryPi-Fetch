@@ -123,6 +123,7 @@ pub async fn a_redirect_to_loopback_is_refused() {
     configure(RendererConfig {
         user_agent: "redirect-test/1.0".into(),
         allow_private_networks: false,
+        allow_http: true,
         ..Default::default()
     })
     .unwrap();

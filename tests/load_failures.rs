@@ -7,6 +7,7 @@ use std::time::Duration;
 async fn classifies_main_document_loads() {
     configure(RendererConfig {
         allow_private_networks: true,
+        allow_http: true,
         ..Default::default()
     })
     .unwrap();
