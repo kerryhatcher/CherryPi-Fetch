@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `RendererConfig` has a new `ca_bundle` field: code that builds it with a struct literal needs `..Default::default()` (#32).
+### Breaking
+
+- `RenderError` is now `#[non_exhaustive]` and has a `Certificate { host, reason }` variant, returned when the main document's TLS certificate is not accepted. Add a wildcard arm to any `match` on it. The CLI and MCP print `certificate error for HOST: REASON (behind a TLS-inspecting proxy? see --ca-bundle)`. For now the reason is generic (`client error (Connect)`) because Servo drops the TLS error's source chain; the Servo fork (#34) will improve the text without another API change (#68).
 
 ### Security
 
