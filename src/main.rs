@@ -4,6 +4,8 @@
 //! every page rendered fully, 2 when at least one was incomplete, 1 when at
 //! least one failed or the arguments were bad.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -65,6 +67,21 @@ struct Args {
     /// Keep at most this many characters of each page's text (at least 1)
     #[arg(long, value_parser = parse_max_chars)]
     max_chars: Option<usize>,
+
+    /// PEM file of extra root certificates to trust, added to the system roots
+    /// (for a TLS-inspecting proxy such as Zscaler). Without it, the
+    /// CHERRYPI_FETCH_CA_BUNDLE environment variable is used.
+    #[arg(long, value_name = "FILE")]
+    ca_bundle: Option<PathBuf>,
+}
+
+/// The environment variable `--ca-bundle` falls back to.
+const CA_BUNDLE_ENV: &str = "CHERRYPI_FETCH_CA_BUNDLE";
+
+/// The CA bundle to use: the `--ca-bundle` flag, else `env` (the value of
+/// `CHERRYPI_FETCH_CA_BUNDLE`). An empty variable counts as unset.
+fn resolve_ca_bundle(flag: Option<PathBuf>, env: Option<OsString>) -> Option<PathBuf> {
+    flag.or_else(|| env.filter(|value| !value.is_empty()).map(PathBuf::from))
 }
 
 /// `--max-chars` takes at least 1, the same floor as the MCP tool's `max_chars`.
@@ -101,6 +118,10 @@ enum Command {
         /// Allow loopback, private and other non-public addresses for local testing
         #[arg(long)]
         allow_private: bool,
+        /// PEM file of extra root certificates to trust, added to the system
+        /// roots. Without it, CHERRYPI_FETCH_CA_BUNDLE is used.
+        #[arg(long, value_name = "FILE")]
+        ca_bundle: Option<PathBuf>,
     },
 }
 
@@ -154,9 +175,14 @@ async fn main() -> ExitCode {
     init_logging();
 
     #[cfg(feature = "mcp")]
-    if let Some(Command::Mcp { allow_private }) = args.command {
+    if let Some(Command::Mcp {
+        allow_private,
+        ca_bundle,
+    }) = args.command
+    {
+        let ca_bundle = resolve_ca_bundle(ca_bundle, std::env::var_os(CA_BUNDLE_ENV));
         // Never returns: it exits the process once the server has stopped.
-        mcp::serve_stdio(allow_private).await;
+        mcp::serve_stdio(allow_private, ca_bundle).await;
     }
     // `mcp` only works on its own. After options, clap reads it as a URL, so say what happened.
     #[cfg(feature = "mcp")]
@@ -173,6 +199,7 @@ async fn main() -> ExitCode {
     if let Err(e) = cherrypi_fetch::configure(RendererConfig {
         user_agent: args.user_agent.clone(),
         allow_private_networks: args.allow_private,
+        ca_bundle: resolve_ca_bundle(args.ca_bundle.clone(), std::env::var_os(CA_BUNDLE_ENV)),
     }) {
         eprintln!("cherrypi-fetch: {e}");
         return ExitCode::from(1);
@@ -345,14 +372,16 @@ mod tests {
             assert!(matches!(
                 args.command,
                 Some(Command::Mcp {
-                    allow_private: false
+                    allow_private: false,
+                    ca_bundle: None
                 })
             ));
             let args = Args::try_parse_from(["cherrypi-fetch", "mcp", "--allow-private"]).unwrap();
             assert!(matches!(
                 args.command,
                 Some(Command::Mcp {
-                    allow_private: true
+                    allow_private: true,
+                    ca_bundle: None
                 })
             ));
             assert!(args.urls.is_empty());
@@ -365,6 +394,60 @@ mod tests {
             assert_eq!(args.urls, ["mcp"]);
             assert!(args.json);
         }
+    }
+
+    #[test]
+    fn parses_the_ca_bundle_flag() {
+        let args = Args::try_parse_from(["cherrypi-fetch", "https://a.test/"]).unwrap();
+        assert_eq!(args.ca_bundle, None);
+        let args = Args::try_parse_from([
+            "cherrypi-fetch",
+            "--ca-bundle",
+            "/etc/corp-ca.pem",
+            "https://a.test/",
+        ])
+        .unwrap();
+        assert_eq!(args.ca_bundle, Some(PathBuf::from("/etc/corp-ca.pem")));
+        // The flag needs a value.
+        assert!(
+            Args::try_parse_from(["cherrypi-fetch", "https://a.test/", "--ca-bundle"]).is_err()
+        );
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn parses_the_ca_bundle_flag_for_mcp() {
+        let args =
+            Args::try_parse_from(["cherrypi-fetch", "mcp", "--ca-bundle", "/etc/corp-ca.pem"])
+                .unwrap();
+        match args.command {
+            Some(Command::Mcp { ca_bundle, .. }) => {
+                assert_eq!(ca_bundle, Some(PathBuf::from("/etc/corp-ca.pem")));
+            }
+            _ => panic!("expected the mcp subcommand"),
+        }
+        assert!(Args::try_parse_from(["cherrypi-fetch", "mcp", "--ca-bundle"]).is_err());
+    }
+
+    #[test]
+    fn the_environment_variable_backs_up_the_ca_bundle_flag() {
+        let flag = Some(PathBuf::from("flag.pem"));
+        let env = Some(OsString::from("env.pem"));
+        // The flag wins over the variable.
+        assert_eq!(
+            resolve_ca_bundle(flag.clone(), env.clone()),
+            Some(PathBuf::from("flag.pem"))
+        );
+        // Without the flag the variable is used.
+        assert_eq!(resolve_ca_bundle(None, env), Some(PathBuf::from("env.pem")));
+        // Neither: no bundle.
+        assert_eq!(resolve_ca_bundle(None, None), None);
+        // An empty variable is unset, and does not override the flag.
+        assert_eq!(resolve_ca_bundle(None, Some(OsString::new())), None);
+        assert_eq!(
+            resolve_ca_bundle(flag, Some(OsString::new())),
+            Some(PathBuf::from("flag.pem"))
+        );
     }
 
     #[test]
