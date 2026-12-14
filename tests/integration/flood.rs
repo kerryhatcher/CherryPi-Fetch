@@ -40,6 +40,7 @@ pub async fn a_fetch_flood_render_meets_its_deadline() {
         )
         .await;
         let elapsed = started.elapsed();
+        eprintln!("flood run {run}: returned after {elapsed:?} on a {budget:?} budget");
         assert!(
             elapsed <= budget + FLOOD_MARGIN,
             "run {run}: the flooded render took {elapsed:?} on a {budget:?} budget: {result:?}"
@@ -73,6 +74,7 @@ pub async fn a_fetch_flood_render_meets_its_deadline() {
     )
     .await;
     let elapsed = started.elapsed();
+    eprintln!("long flood: returned after {elapsed:?} on a {budget:?} budget");
     if let Err(RenderError::Failed(message)) = &result {
         assert!(
             !message.contains("stuck"),
@@ -84,4 +86,58 @@ pub async fn a_fetch_flood_render_meets_its_deadline() {
         "the long flood took {elapsed:?} on a {budget:?} budget: {result:?}"
     );
     mark_public(&[]);
+}
+
+/// A page with more requests outstanding than the cap still renders. The
+/// requests over the cap fail at once as network errors, while the others wait
+/// for the server's slow answer.
+pub async fn loads_over_the_outstanding_cap_fail_at_once() {
+    setup();
+    let server = serve("127.0.0.1:0", |request| {
+        if request.route() == "/slow" {
+            std::thread::sleep(Duration::from_secs(3));
+            Reply::text("slow")
+        } else {
+            // 300 requests at once, over the cap of 256. A rejection within the
+            // first second can only be the cap: the server takes 3 seconds to
+            // answer, and a request that times out takes 8.
+            Reply::html(
+                "<html><body>placeholder<script>\
+                 var start = Date.now(), fast = 0;\
+                 for (var i = 0; i < 300; i++) {\
+                   fetch('/slow?' + i).catch(function () {\
+                     if (Date.now() - start < 1000) fast++;\
+                   });\
+                 }\
+                 setTimeout(function () {\
+                   document.body.textContent = 'fast rejections: ' + fast;\
+                 }, 1500);\
+                 </script></body></html>",
+            )
+        }
+    });
+    mark_public(&[("127.0.0.1", server.port)]);
+    let page = render_page(
+        url::Url::parse(&format!("http://127.0.0.1:{}/", server.port)).unwrap(),
+        Duration::from_secs(15),
+    )
+    .await;
+    mark_public(&[]);
+    let page = page.expect("a page over the cap still renders");
+    let fast: usize = page
+        .text
+        .trim()
+        .strip_prefix("fast rejections: ")
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("the page did not report its rejections: {page:?}"));
+    assert!(
+        fast > 0,
+        "no request over the cap was refused at once: {page:?}"
+    );
+    // The cap is 256, so about 44 are refused. Far more means requests under
+    // the cap were refused too.
+    assert!(
+        fast <= 300 - 128,
+        "requests under the cap were refused: {page:?}"
+    );
 }

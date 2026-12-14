@@ -114,6 +114,7 @@ async fn render_scenarios() {
     scenario!(failed, ssrf::a_finished_render_makes_no_more_requests);
     scenario!(failed, ssrf::websocket_handshake_is_refused_in_default_mode);
     scenario!(failed, flood::a_fetch_flood_render_meets_its_deadline);
+    scenario!(failed, flood::loads_over_the_outstanding_cap_fail_at_once);
     scenario!(failed, userinfo_top_level::top_level_userinfo_is_not_sent);
     cherrypi_fetch::shutdown_renderer();
     assert!(

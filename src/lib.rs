@@ -652,6 +652,10 @@ const MARKDOWN_GRACE: Duration = Duration::from_secs(5);
 const REPLY_SLACK: Duration = Duration::from_secs(10);
 /// Largest response body accepted for a request made on the page's behalf.
 const MAX_PROXY_BODY: usize = 5 * 1024 * 1024;
+/// Most loads a page may have waiting on this module at once: being checked,
+/// or requested on its behalf. Further loads fail as network errors until some
+/// finish.
+const MAX_OUTSTANDING_LOADS: usize = 256;
 /// Largest number of redirects followed for one request.
 const MAX_REDIRECTS: usize = 10;
 /// Response headers that describe the connection rather than the content.
@@ -1523,6 +1527,12 @@ impl Proxy {
         }
     }
 
+    /// Loads still waiting here: being checked, or requested on the page's
+    /// behalf.
+    fn outstanding(&self) -> usize {
+        self.checking.len() + self.in_flight.len()
+    }
+
     /// No check or request is outstanding, and none has started or finished
     /// for `quiet`.
     fn is_idle(&self, now: Instant, quiet: Duration) -> bool {
@@ -2029,6 +2039,18 @@ fn render_one(
 
         let held: Vec<WebResourceLoad> = delegate.held.borrow_mut().drain(..).collect();
         for load in held {
+            if proxy.outstanding() >= MAX_OUTSTANDING_LOADS {
+                // Every load Servo is still waiting on costs its resource thread
+                // work on each new request, so a page that floods requests is
+                // refused past the cap instead of slowing every render (#92).
+                tracing::debug!(
+                    host = %load.request.url.as_url().host_str().unwrap_or_default(),
+                    limit = MAX_OUTSTANDING_LOADS,
+                    "refused a load over the outstanding-load cap"
+                );
+                cancel_load(load);
+                continue;
+            }
             proxy.submit(load);
         }
         proxy.serve_cookies(servo);
