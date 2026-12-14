@@ -42,6 +42,12 @@ required-features = ["cli"]
 [dependencies]
 servo = "=0.8.0"
 rustls = "0.23"
+# The custom CA bundle (--ca-bundle): parsed here, and trusted through the same
+# verifier Servo builds, so both TLS clients accept the same roots. Keep
+# rustls-platform-verifier on the 0.7.x line Servo pulls in.
+rustls-pki-types = { version = "1", features = ["std"] }
+rustls-platform-verifier = "0.7"
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 url = "2"
 dpi = "0.1"
 cookie = "0.18"

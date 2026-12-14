@@ -37,6 +37,7 @@ compile_error!("the `__test-hooks` feature disables the SSRF address check; it i
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -49,6 +50,8 @@ use reqwest::header::{
     HeaderMap, HeaderValue, ACCEPT, ACCEPT_ENCODING, CONNECTION, COOKIE, REFERER, SET_COOKIE,
     UPGRADE, USER_AGENT as UA_HEADER,
 };
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::CertificateDer;
 use servo::{
     CookieSource, EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
     ServoBuilder, ServoDelegate, SoftwareRenderingContext, StorageType, UserContentManager,
@@ -71,6 +74,10 @@ pub struct RendererConfig {
     /// non-public addresses. Off by default; turn it on only for local
     /// testing.
     pub allow_private_networks: bool,
+    /// A PEM file of extra trusted root certificates, added to the operating
+    /// system's roots for every TLS connection, for a TLS-inspecting proxy.
+    /// [`configure`] reads and checks it. `None` trusts the system roots only.
+    pub ca_bundle: Option<PathBuf>,
 }
 
 impl Default for RendererConfig {
@@ -78,6 +85,7 @@ impl Default for RendererConfig {
         Self {
             user_agent: DEFAULT_USER_AGENT.to_string(),
             allow_private_networks: false,
+            ca_bundle: None,
         }
     }
 }
@@ -92,6 +100,9 @@ pub enum RenderError {
     /// or once the first render starts.
     #[error("the renderer is already configured with different settings")]
     AlreadyConfigured,
+    /// The CA bundle cannot be used. The message names the file and the reason.
+    #[error("invalid CA bundle: {0}")]
+    InvalidCaBundle(String),
     /// The timeout is zero or longer than [`MAX_TIMEOUT`].
     #[error("invalid timeout: it must be between 1 second and {} seconds", MAX_TIMEOUT.as_secs())]
     InvalidTimeout,
@@ -111,12 +122,37 @@ pub fn configure(config: RendererConfig) -> Result<(), RenderError> {
     if config.user_agent.trim().is_empty() || HeaderValue::from_str(&config.user_agent).is_err() {
         return Err(RenderError::InvalidUserAgent);
     }
+    if let Some(path) = &config.ca_bundle {
+        load_ca_bundle(path)?;
+    }
     let current = CONFIG.get_or_init(|| config.clone());
     if *current == config {
         Ok(())
     } else {
         Err(RenderError::AlreadyConfigured)
     }
+}
+
+/// Read the CA bundle at `path` and check every certificate in it. The first
+/// problem is an error: Servo silently drops a bundle it cannot read, so this
+/// is the only place a bad file is reported, and a certificate that does not
+/// parse is never skipped.
+fn load_ca_bundle(path: &Path) -> Result<Vec<CertificateDer<'static>>, RenderError> {
+    let invalid =
+        |reason: String| RenderError::InvalidCaBundle(format!("{}: {reason}", path.display()));
+    let bytes = std::fs::read(path).map_err(|e| invalid(format!("cannot read the file: {e}")))?;
+    let mut certs = Vec::new();
+    for item in CertificateDer::pem_slice_iter(&bytes) {
+        let cert = item.map_err(|e| invalid(format!("not valid PEM: {e}")))?;
+        let number = certs.len() + 1;
+        webpki::anchor_from_trusted_cert(&cert)
+            .map_err(|e| invalid(format!("certificate {number} does not parse: {e}")))?;
+        certs.push(cert.into_owned());
+    }
+    if certs.is_empty() {
+        return Err(invalid("no certificates found in the file".to_string()));
+    }
+    Ok(certs)
 }
 
 /// The settings in effect, fixing the defaults if none were configured.
@@ -2261,6 +2297,7 @@ mod tests {
             user_agent: "cherrypi-fetch-test/1.0".into(),
             // The local test servers listen on 127.0.0.1.
             allow_private_networks: true,
+            ca_bundle: None,
         }
     }
 
@@ -2305,6 +2342,7 @@ mod tests {
             configure(RendererConfig {
                 user_agent: "bad\nagent".into(),
                 allow_private_networks: true,
+                ca_bundle: None,
             }),
             Err(RenderError::InvalidUserAgent)
         );
@@ -3013,5 +3051,116 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             sanitize_control("a\u{a0}b\u{e9}c\u{3042}d"),
             "a\u{a0}b\u{e9}c\u{3042}d"
         );
+    }
+    /// A file in a fresh directory under the system temp dir, removed on drop.
+    struct TempFile {
+        dir: PathBuf,
+        path: PathBuf,
+    }
+
+    impl TempFile {
+        fn new(name: &str, contents: &[u8]) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "cherrypi-ca-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, contents).unwrap();
+            Self { dir, path }
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const TEST_CA_PEM: &str = include_str!("../tests/fixtures/test-ca.pem");
+
+    /// The message of an `InvalidCaBundle` error, or a panic naming `what`.
+    fn bundle_error(path: &Path, what: &str) -> String {
+        match load_ca_bundle(path) {
+            Err(RenderError::InvalidCaBundle(message)) => message,
+            other => panic!("{what}: expected InvalidCaBundle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_ca_bundle_with_certificates_loads() {
+        let one = TempFile::new("one.pem", TEST_CA_PEM.as_bytes());
+        assert_eq!(load_ca_bundle(&one.path).unwrap().len(), 1);
+        let two = TempFile::new(
+            "two.pem",
+            format!("{TEST_CA_PEM}\n{TEST_CA_PEM}").as_bytes(),
+        );
+        assert_eq!(load_ca_bundle(&two.path).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_missing_ca_bundle_is_rejected_with_its_path() {
+        let missing = std::env::temp_dir().join("cherrypi-no-such-bundle.pem");
+        let message = bundle_error(&missing, "missing");
+        assert!(message.contains("cherrypi-no-such-bundle.pem"), "{message}");
+        // A directory cannot be read as a file either.
+        let dir = TempFile::new("x.pem", b"");
+        let message = bundle_error(&dir.dir, "directory");
+        assert!(message.contains(&*dir.dir.to_string_lossy()), "{message}");
+    }
+
+    #[test]
+    fn an_empty_ca_bundle_is_rejected() {
+        let empty = TempFile::new("empty.pem", b"");
+        assert!(bundle_error(&empty.path, "empty").contains("no certificates"));
+        // A bundle that holds only other PEM items has no certificates either.
+        let key = TempFile::new(
+            "key.pem",
+            b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        );
+        assert!(bundle_error(&key.path, "key only").contains("no certificates"));
+    }
+
+    #[test]
+    fn a_ca_bundle_that_is_not_pem_is_rejected() {
+        let text = TempFile::new("text.pem", b"this is not a certificate\n");
+        assert!(bundle_error(&text.path, "text").contains("no certificates"));
+        // DER is not PEM.
+        let der = TempFile::new(
+            "cert.pem",
+            include_bytes!("../tests/fixtures/test-server-cert.der"),
+        );
+        bundle_error(&der.path, "der");
+    }
+
+    #[test]
+    fn one_bad_certificate_rejects_the_whole_ca_bundle() {
+        // Valid PEM framing and base64, but not a certificate.
+        let garbage = "-----BEGIN CERTIFICATE-----\nAAAAAAAA\n-----END CERTIFICATE-----\n";
+        let only = TempFile::new("bad.pem", garbage.as_bytes());
+        bundle_error(&only.path, "bad only");
+        // A good certificate beside it does not hide it.
+        let mixed = TempFile::new("mixed.pem", format!("{TEST_CA_PEM}{garbage}").as_bytes());
+        bundle_error(&mixed.path, "good then bad");
+        // Broken base64 inside the framing.
+        let base64 = TempFile::new(
+            "base64.pem",
+            b"-----BEGIN CERTIFICATE-----\n%%%%\n-----END CERTIFICATE-----\n",
+        );
+        bundle_error(&base64.path, "bad base64");
+    }
+
+    #[test]
+    fn configure_rejects_an_invalid_ca_bundle_without_fixing_the_settings() {
+        let missing = std::env::temp_dir().join("cherrypi-no-such-bundle.pem");
+        assert!(matches!(
+            configure(RendererConfig {
+                ca_bundle: Some(missing),
+                ..Default::default()
+            }),
+            Err(RenderError::InvalidCaBundle(_))
+        ));
     }
 }

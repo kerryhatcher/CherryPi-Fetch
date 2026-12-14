@@ -29,6 +29,7 @@ async fn an_environment_proxy_is_ignored_and_loopback_is_still_refused() {
     configure(RendererConfig {
         user_agent: "proxy-env-test/1.0".into(),
         allow_private_networks: false,
+        ..Default::default()
     })
     .expect("configure the renderer");
 
