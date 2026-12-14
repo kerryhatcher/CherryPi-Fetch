@@ -91,7 +91,10 @@ impl Default for RendererConfig {
 }
 
 /// Why a render, or the renderer's configuration, failed.
+///
+/// New variants can be added in a minor release, so match with a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RenderError {
     /// The User-Agent cannot be sent as an HTTP header value.
     #[error("invalid user agent: it must be non-empty and valid in an HTTP header")]
@@ -110,6 +113,20 @@ pub enum RenderError {
     /// text in time, or the render thread stopped answering.
     #[error("{0}")]
     Failed(String),
+    /// The main document's TLS certificate was not accepted. `host` is the
+    /// host that presented it and `reason` is a short rustls-derived reason such
+    /// as `UnknownIssuer`, `Expired`, `NotValidForName` or `BadSignature`.
+    ///
+    /// Behind a TLS-inspecting proxy this usually means the proxy's CA is not
+    /// trusted; see `RendererConfig::ca_bundle` (#32). Certificate failures of
+    /// subresources are not reported this way.
+    #[error("certificate error for {host}: {reason}")]
+    Certificate {
+        /// The host whose certificate failed.
+        host: String,
+        /// A short reason, such as `UnknownIssuer`.
+        reason: String,
+    },
 }
 
 static CONFIG: OnceLock<RendererConfig> = OnceLock::new();
@@ -689,16 +706,17 @@ const SNAPSHOT_SCRIPT: &str = "(function () {\
         } catch (_) { text = ''; }\
         if (typeof text !== 'string') { text = ''; }\
     }\
-    var error = false;\
+    var error = false, certificate = false;\
     try {\
         var query = Element.prototype.querySelector;\
         var startsWith = String.prototype.startsWith;\
         var paragraph = query.call(body, 'p');\
+        certificate = !!(title === 'Certificate error' && query.call(body, '#leave') && query.call(body, '#allow') && query.call(body, '#bytes'));\
         error = (title === 'Error loading page' && paragraph && startsWith.call(paragraph.textContent, 'Could not load the requested page:')) ||\
             (title === 'Certificate error' && query.call(body, '#leave') && query.call(body, '#allow') && query.call(body, '#bytes')) ||\
             (paragraph && paragraph.textContent === 'Servo crashed!' && query.call(body, 'button') && query.call(body, 'pre plaintext'));\
     } catch (_) { error = false; }\
-    /*__MARKDOWN__*/return {title: title, text: text, error_page: error ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
+    /*__MARKDOWN__*/return {title: title, text: text, error_page: error ? 'yes' : '', certificate_error: certificate ? 'yes' : '', pending_requests: String(pending), completed_requests: String(completed)};\
 })()";
 
 /// Marks where Markdown mode splices in its converter. It is a comment, so the
@@ -778,6 +796,22 @@ pub struct RenderedPage {
     pub incomplete: Option<String>,
 }
 
+/// Why a render failed, as the render thread reports it.
+enum Failure {
+    Message(String),
+    /// Servo showed its certificate error page for the main document. The reason
+    /// is the first line of that page.
+    Certificate {
+        reason: String,
+    },
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Message(message)
+    }
+}
+
 struct Job {
     format: OutputFormat,
     url: url::Url,
@@ -786,7 +820,7 @@ struct Job {
     runtime: tokio::runtime::Handle,
     cancelled: Arc<AtomicBool>,
     started: Option<tokio::sync::oneshot::Sender<Instant>>,
-    reply: tokio::sync::oneshot::Sender<Result<RenderedPage, String>>,
+    reply: tokio::sync::oneshot::Sender<Result<RenderedPage, Failure>>,
 }
 
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -886,6 +920,11 @@ pub async fn render_page_with_format(
         }
     }
     let remaining = time_left(deadline);
+    let host = url.host_str().unwrap_or_default().to_string();
+    let to_error = move |failure: Failure| match failure {
+        Failure::Message(message) => RenderError::Failed(message),
+        Failure::Certificate { reason } => RenderError::Certificate { host, reason },
+    };
     let jobs = renderer().map_err(RenderError::Failed)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let _cancel_guard = CancelOnDrop(cancelled.clone());
@@ -910,7 +949,7 @@ pub async fn render_page_with_format(
         Ok(started_at) => started_at,
         Err(_) => {
             return match result.await {
-                Ok(outcome) => outcome.map_err(RenderError::Failed),
+                Ok(outcome) => outcome.map_err(to_error),
                 Err(_) => {
                     mark_renderer_failed();
                     Err(RenderError::Failed(RENDERER_STOPPED.to_string()))
@@ -929,7 +968,7 @@ pub async fn render_page_with_format(
         mark_renderer_failed();
         RenderError::Failed(RENDERER_STOPPED.to_string())
     })?
-    .map_err(RenderError::Failed)
+    .map_err(to_error)
 }
 
 /// The time left before `deadline`, which may be zero.
@@ -1011,7 +1050,7 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
         Err(e) => {
             let message = format!("failed to start the address-check proxy: {e}");
             for job in jobs {
-                let _ = job.reply.send(Err(message.clone()));
+                let _ = job.reply.send(Err(message.clone().into()));
             }
             return;
         }
@@ -1027,7 +1066,7 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
         Err(e) => {
             let message = format!("failed to start the address-check proxy: {e}");
             for job in jobs {
-                let _ = job.reply.send(Err(message.clone()));
+                let _ = job.reply.send(Err(message.clone().into()));
             }
             return;
         }
@@ -1073,7 +1112,7 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             Err(e) => {
                 let message = format!("failed to create Servo rendering context: {e:?}");
                 for job in jobs {
-                    let _ = job.reply.send(Err(message.clone()));
+                    let _ = job.reply.send(Err(message.clone().into()));
                 }
                 return;
             }
@@ -1152,6 +1191,8 @@ struct Snapshot {
     samples: u32,
     /// The top-level DOM matches one of Servo’s error templates.
     error_page: bool,
+    /// The error page is Servo's "Certificate error" page.
+    certificate_error: bool,
     pending_requests: usize,
     completed_requests: usize,
 }
@@ -1746,7 +1787,7 @@ fn render_one(
     context: &Rc<SoftwareRenderingContext>,
     job: &Job,
     started_at: Instant,
-) -> Result<RenderedPage, String> {
+) -> Result<RenderedPage, Failure> {
     reset_site_state(servo);
     let rendering: Rc<dyn RenderingContext> = context.clone();
     let delegate = Rc::new(PageDelegate::default());
@@ -1847,6 +1888,8 @@ fn render_one(
                         snap.title = string_field(&fields, "title");
                         snap.text = string_field(&fields, "text");
                         snap.error_page = string_field(&fields, "error_page") == "yes";
+                        snap.certificate_error =
+                            string_field(&fields, "certificate_error") == "yes";
                         snap.pending_requests = string_field(&fields, "pending_requests")
                             .parse()
                             .unwrap_or(0);
@@ -1916,11 +1959,11 @@ fn render_one(
 
     let result = (|| {
         if cancelled {
-            return Err("render cancelled".to_string());
+            return Err("render cancelled".to_string().into());
         }
         #[cfg(feature = "__test-hooks")]
         if forced_failure {
-            return Err("test failure with pending work".to_string());
+            return Err("test failure with pending work".to_string().into());
         }
         let snap = snapshot.borrow();
         // A page that imitates a Servo error template is classified as failed.
@@ -1937,11 +1980,25 @@ fn render_one(
                 .chars()
                 .take(300)
                 .collect();
+            if snap.certificate_error {
+                // Servo drops the TLS error's source chain, so today the reason is
+                // generic ("client error (Connect)"). The text is passed through
+                // as Servo gives it; a fix in the Servo fork (#34) improves the
+                // text without changing the API.
+                return Err(Failure::Certificate {
+                    reason: if reason.is_empty() {
+                        "the certificate was not accepted".to_string()
+                    } else {
+                        reason
+                    },
+                });
+            }
             return Err(if reason.is_empty() {
                 "the page could not be loaded".to_string()
             } else {
                 reason
-            });
+            }
+            .into());
         }
         let stalled = snap.pending
             && last_sample.is_some_and(|sent| Instant::now().duration_since(sent) >= STALL_AFTER);
@@ -1953,7 +2010,8 @@ fn render_one(
                 )
             } else {
                 format!("page did not finish loading within {secs}")
-            });
+            }
+            .into());
         }
         let text = if job.format == OutputFormat::Markdown {
             // No conversion means its script never replied in time, or the eval
@@ -1961,7 +2019,8 @@ fn render_one(
             let Some(converted) = markdown_body.as_deref() else {
                 return Err(format!(
                     "page scripts stopped responding while converting it to Markdown (waited {secs})"
-                ));
+                )
+                .into());
             };
             normalize_markdown(&sanitize_control(&converted.replace("\r\n", "\n")))
         } else {

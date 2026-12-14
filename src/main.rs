@@ -84,6 +84,17 @@ fn resolve_ca_bundle(flag: Option<PathBuf>, env: Option<OsString>) -> Option<Pat
     flag.or_else(|| env.filter(|value| !value.is_empty()).map(PathBuf::from))
 }
 
+/// The text shown for a failed render. A certificate error gets a hint about
+/// TLS-inspecting proxies; the `--json` `error` field carries the same string.
+fn error_text(error: &cherrypi_fetch::RenderError) -> String {
+    match error {
+        cherrypi_fetch::RenderError::Certificate { .. } => {
+            format!("{error} (behind a TLS-inspecting proxy? see --ca-bundle)")
+        }
+        _ => error.to_string(),
+    }
+}
+
 /// `--max-chars` takes at least 1, the same floor as the MCP tool's `max_chars`.
 /// Zero would print an empty text marked as truncated.
 fn parse_max_chars(value: &str) -> Result<usize, String> {
@@ -215,7 +226,7 @@ async fn main() -> ExitCode {
                 let result =
                     cherrypi_fetch::render_page_with_format(url, timeout, args.format.into())
                         .await
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| error_text(&e));
                 (result, display)
             }
             Err(e) => (Err(e), redact_url(raw)),

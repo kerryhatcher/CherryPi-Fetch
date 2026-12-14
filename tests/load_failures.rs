@@ -1,4 +1,4 @@
-use cherrypi_fetch::{configure, render_page, shutdown_renderer, RendererConfig};
+use cherrypi_fetch::{configure, render_page, shutdown_renderer, RenderError, RendererConfig};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -116,8 +116,31 @@ async fn classifies_main_document_loads() {
         }
     });
     let tls_url = format!("https://{tls_addr}/");
+    // The untrusted certificate is a typed error, not a generic load failure.
+    let before = cherrypi_fetch::test_cleanup_count();
+    let error = render_page(tls_url.parse().unwrap(), Duration::from_secs(10))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, RenderError::Certificate { host, reason } if host == "127.0.0.1" && !reason.is_empty()),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("certificate error for 127.0.0.1: "),
+        "{error}"
+    );
+    assert_eq!(cherrypi_fetch::test_cleanup_count(), before + 1);
+    // A refused connection to a closed port is still a plain failure.
+    let refused = render_page(
+        "http://127.0.0.1:9/".parse().unwrap(),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(refused, RenderError::Failed(_)), "{refused:?}");
     for value in [
-        tls_url.as_str(),
         "data:text/plain;base64,%%%",
         "http://127.0.0.1:9/",
         "http://this-domain-does-not-exist.invalid/",

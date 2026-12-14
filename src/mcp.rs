@@ -156,7 +156,12 @@ impl FetchServer {
                 if cherrypi_fetch::renderer_is_failed() {
                     self.renderer_down.notify_one();
                 }
-                tool_error(format!("render failed: {e}"))
+                let hint = if matches!(e, cherrypi_fetch::RenderError::Certificate { .. }) {
+                    " (behind a TLS-inspecting proxy? see --ca-bundle)"
+                } else {
+                    ""
+                };
+                tool_error(format!("render failed: {e}{hint}"))
             }
         }
     }
