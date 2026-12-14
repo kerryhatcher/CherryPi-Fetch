@@ -173,21 +173,36 @@ fn load_ca_bundle(path: &Path) -> Result<Vec<CertificateDer<'static>>, RenderErr
 fn tls_config_with_roots(
     extra_roots: &[CertificateDer<'static>],
 ) -> Result<rustls::ClientConfig, String> {
+    let (provider, verifier) = verifier_with_roots(extra_roots)?;
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("could not build the TLS settings: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    // reqwest does not set these for settings it did not build.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// The certificate verifier behind [`tls_config_with_roots`], with its crypto
+/// provider: the platform's verifier, plus `extra_roots`.
+fn verifier_with_roots(
+    extra_roots: &[CertificateDer<'static>],
+) -> Result<
+    (
+        Arc<rustls::crypto::CryptoProvider>,
+        Arc<dyn rustls::client::danger::ServerCertVerifier>,
+    ),
+    String,
+> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
         extra_roots.iter().cloned(),
         provider.clone(),
     )
     .map_err(|e| format!("could not build the certificate verifier: {e}"))?;
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("could not build the TLS settings: {e}"))?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    // reqwest does not set these for settings it did not build.
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(config)
+    Ok((provider, Arc::new(verifier)))
 }
 
 /// The TLS settings for the proxied requests when a CA bundle is configured,
@@ -3223,5 +3238,56 @@ s</pre></blockquote><div style="visibility:hidden">hidden<span style="visibility
             }),
             Err(RenderError::InvalidCaBundle(_))
         ));
+    }
+    /// Check `chain` (end entity first) for `name` at `now` with the verifier
+    /// that trusts `bundle` besides the system roots.
+    fn verify(
+        bundle: &[CertificateDer<'static>],
+        chain: &[&[u8]],
+        name: &str,
+        now: u64,
+    ) -> Result<(), String> {
+        let (_, verifier) = verifier_with_roots(bundle).unwrap();
+        let der = |bytes: &[u8]| CertificateDer::from(bytes.to_vec());
+        let end_entity = der(chain[0]);
+        let intermediates: Vec<_> = chain[1..].iter().map(|c| der(c)).collect();
+        verifier
+            .verify_server_cert(
+                &end_entity,
+                &intermediates,
+                &rustls::pki_types::ServerName::try_from(name.to_string()).unwrap(),
+                &[],
+                rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(now)),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// 2026-12-20 and 2027-06-01, inside the validity of the fixtures.
+    const DEC_2026: u64 = 1_797_724_800;
+    const JUN_2027: u64 = 1_811_808_000;
+
+    /// The bundle is added to the system roots: a certificate from a public
+    /// root still validates with a bundle set, and one signed by the bundle's
+    /// CA validates too. Without the bundle the second is refused, so the
+    /// check is not passing for another reason. Needs the system to trust the
+    /// SSL.com TLS ECC Root CA 2022, as current operating systems do.
+    #[test]
+    fn the_ca_bundle_is_added_to_the_system_roots() {
+        let bundle = load_ca_bundle(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-ca.pem"),
+        )
+        .unwrap();
+        let server = include_bytes!("../tests/fixtures/test-server-cert.der");
+        let public = [
+            &include_bytes!("../tests/fixtures/public-chain/leaf.der")[..],
+            include_bytes!("../tests/fixtures/public-chain/intermediate-1.der"),
+            include_bytes!("../tests/fixtures/public-chain/intermediate-2.der"),
+        ];
+        assert_eq!(verify(&bundle, &[server], "127.0.0.1", JUN_2027), Ok(()));
+        assert_eq!(verify(&bundle, &public, "example.com", DEC_2026), Ok(()));
+        // Control: the bundle CA is the only reason the first one passes.
+        assert!(verify(&[], &[server], "127.0.0.1", JUN_2027).is_err());
+        assert_eq!(verify(&[], &public, "example.com", DEC_2026), Ok(()));
     }
 }
