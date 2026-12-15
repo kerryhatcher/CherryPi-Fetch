@@ -47,6 +47,8 @@ fn failure_message(
 async fn a_stuck_render_thread_fails_queued_renders_fast() {
     configure(RendererConfig {
         allow_private_networks: true,
+        // The test server is plain http on loopback.
+        allow_http: true,
         ..Default::default()
     })
     .unwrap();
