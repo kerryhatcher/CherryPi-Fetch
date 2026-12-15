@@ -17,6 +17,7 @@ mod ca_bundle;
 mod cli;
 #[path = "../common/mod.rs"]
 mod common;
+mod flood;
 mod pending_requests;
 mod proxy;
 mod redirect;
@@ -33,12 +34,25 @@ mod redirect_xhr;
 mod ssrf;
 mod userinfo_top_level;
 
-/// Run one scenario in its own task, and record its name if it panicked.
+/// Longest one scenario may run. A scenario that hangs, for example behind a
+/// stuck render thread, then fails by name instead of holding CI until its job
+/// limit (#92).
+const SCENARIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Run one scenario in its own task, and record its name if it panicked or ran
+/// past [`SCENARIO_TIMEOUT`].
 macro_rules! scenario {
     ($failed:ident, $path:path) => {{
         let name = stringify!($path);
-        if tokio::spawn($path()).await.is_err() {
-            $failed.push(name);
+        let mut task = tokio::spawn($path());
+        match tokio::time::timeout(SCENARIO_TIMEOUT, &mut task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => $failed.push(name),
+            Err(_) => {
+                task.abort();
+                eprintln!("scenario {name} timed out after {SCENARIO_TIMEOUT:?}");
+                $failed.push(name);
+            }
         }
     }};
 }
@@ -99,6 +113,8 @@ async fn render_scenarios() {
     scenario!(failed, ssrf::a_load_with_no_live_webview_is_cancelled);
     scenario!(failed, ssrf::a_finished_render_makes_no_more_requests);
     scenario!(failed, ssrf::websocket_handshake_is_refused_in_default_mode);
+    scenario!(failed, flood::a_fetch_flood_render_meets_its_deadline);
+    scenario!(failed, flood::loads_over_the_outstanding_cap_fail_at_once);
     scenario!(failed, userinfo_top_level::top_level_userinfo_is_not_sent);
     cherrypi_fetch::shutdown_renderer();
     assert!(

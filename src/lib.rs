@@ -652,6 +652,10 @@ const MARKDOWN_GRACE: Duration = Duration::from_secs(5);
 const REPLY_SLACK: Duration = Duration::from_secs(10);
 /// Largest response body accepted for a request made on the page's behalf.
 const MAX_PROXY_BODY: usize = 5 * 1024 * 1024;
+/// Most loads a page may have waiting on this module at once: being checked,
+/// or requested on its behalf. Further loads fail as network errors until some
+/// finish.
+const MAX_OUTSTANDING_LOADS: usize = 256;
 /// Largest number of redirects followed for one request.
 const MAX_REDIRECTS: usize = 10;
 /// Response headers that describe the connection rather than the content.
@@ -875,8 +879,88 @@ enum Lifecycle {
 const RENDERER_STOPPED: &str =
     "the Servo render thread stopped unexpectedly; restart cherrypi-fetch to render again";
 
+/// What a render reports once the render thread has missed a render's hard
+/// deadline. It is presumed stuck, and Servo cannot start again in this process.
+const RENDERER_WEDGED: &str =
+    "the Servo render thread is stuck and did not finish a render in time; \
+     restart cherrypi-fetch to render again";
+
 static RENDERER: Mutex<Lifecycle> = Mutex::new(Lifecycle::NotStarted);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// When the job the render thread is working on must have replied by: its
+/// start, its timeout and [`REPLY_SLACK`]. `None` while the thread is idle.
+/// A caller waiting for its own job to start uses this to tell a busy render
+/// thread from a stuck one.
+static BUSY_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A render thread that missed a deadline, kept so [`shutdown_renderer`] can
+/// still join it if it comes back.
+static WEDGED_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// How long [`shutdown_renderer`] waits for a stuck render thread to finish.
+const WEDGED_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+
+/// How often a caller waiting for its job to start checks for a stuck thread.
+const WATCHDOG_POLL: Duration = Duration::from_millis(100);
+
+/// Record the hard deadline of the job the render thread is working on, or
+/// `None` once it has replied.
+fn set_busy_until(until: Option<Instant>) {
+    if let Ok(mut guard) = BUSY_UNTIL.lock() {
+        *guard = until;
+    }
+}
+
+/// Whether the render thread is working on a job past that job's hard
+/// deadline.
+fn render_thread_overdue() -> bool {
+    BUSY_UNTIL
+        .lock()
+        .ok()
+        .and_then(|guard| *guard)
+        .is_some_and(|until| Instant::now() >= until)
+}
+
+/// Record that the render thread missed a render's hard deadline. Later renders
+/// fail at once instead of queueing behind it, and `renderer_is_failed` reports
+/// it, so a caller such as the MCP server can restart. Closing the job queue
+/// lets the thread end, and drop Servo, if it ever comes back.
+fn mark_renderer_wedged() {
+    let Ok(mut guard) = RENDERER.lock() else {
+        return;
+    };
+    let message = match &*guard {
+        // A thread that ended has died, not stalled.
+        Lifecycle::Running(thread) if thread.handle.is_finished() => RENDERER_STOPPED,
+        Lifecycle::Running(_) => RENDERER_WEDGED,
+        _ => return,
+    };
+    let previous = std::mem::replace(&mut *guard, Lifecycle::Failed(message.to_string()));
+    drop(guard);
+    tracing::error!("the render thread missed a render's deadline and is presumed stuck");
+    if let Lifecycle::Running(RenderThread { jobs, handle }) = previous {
+        drop(jobs);
+        if let Ok(mut wedged) = WEDGED_THREAD.lock() {
+            *wedged = Some(handle);
+        }
+    }
+}
+
+/// The failure a waiting caller reports, if the renderer has failed or the
+/// render thread is stuck on an earlier job.
+fn renderer_failure() -> Option<String> {
+    if render_thread_overdue() {
+        mark_renderer_wedged();
+    }
+    match RENDERER.lock() {
+        Ok(guard) => match &*guard {
+            Lifecycle::Failed(message) => Some(message.clone()),
+            _ => None,
+        },
+        Err(_) => None,
+    }
+}
 
 /// Whether the render thread has died, so no later render can succeed in this
 /// process. A caller such as the MCP server can use this to stop and be restarted.
@@ -966,7 +1050,21 @@ pub async fn render_page_with_format(
     })?;
     // Do not retain a sender while waiting: shutdown must be able to close the queue.
     drop(jobs);
-    let started_at = match start.await {
+    // Queue time does not count against the budget, but the wait is not
+    // unbounded: if the render thread is still on an earlier job past that
+    // job's hard deadline, it is stuck, and this job would never start (#92).
+    let mut start = start;
+    let started = loop {
+        tokio::select! {
+            started = &mut start => break started,
+            () = tokio::time::sleep(WATCHDOG_POLL) => {
+                if let Some(message) = renderer_failure() {
+                    return Err(RenderError::Failed(message));
+                }
+            }
+        }
+    };
+    let started_at = match started {
         Ok(started_at) => started_at,
         Err(_) => {
             return match result.await {
@@ -983,7 +1081,12 @@ pub async fn render_page_with_format(
         result,
     )
     .await
-    .map_err(|_| RenderError::Failed("render did not finish in time".into()))?
+    .map_err(|_| {
+        // The render thread missed this render's hard deadline, so it is stuck,
+        // and every job queued behind it would wait for good.
+        mark_renderer_wedged();
+        RenderError::Failed(RENDERER_WEDGED.to_string())
+    })?
     .map_err(|_| {
         // The reply was dropped unanswered, so the render thread died mid-render.
         mark_renderer_failed();
@@ -1051,6 +1154,20 @@ pub fn shutdown_renderer() {
         // Closing the channel makes the render thread leave its loop and drop Servo.
         drop(jobs);
         let _ = handle.join();
+    }
+    // A thread that missed a deadline may still finish. Wait a little for it,
+    // but never for good: it may be stuck in Servo.
+    let wedged = WEDGED_THREAD.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(handle) = wedged {
+        let until = Instant::now() + WEDGED_SHUTDOWN_WAIT;
+        while !handle.is_finished() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else {
+            tracing::warn!("the stuck render thread did not finish before shutdown");
+        }
     }
 }
 
@@ -1167,6 +1284,9 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             continue;
         }
         let started_at = Instant::now();
+        // Published before the caller learns the job started, so a caller
+        // queued behind this job can tell when this thread is stuck.
+        set_busy_until(Some(started_at + job.timeout + REPLY_SLACK));
         if let Some(started) = job.started.take() {
             let _ = started.send(started_at);
         }
@@ -1174,7 +1294,16 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
         if TEST_PANIC_NEXT_RENDER.swap(false, Ordering::SeqCst) {
             panic!("test-induced render thread panic");
         }
+        #[cfg(feature = "__test-hooks")]
+        if let Some(stall) = TEST_STALL_NEXT_RENDER
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take())
+        {
+            thread::sleep(stall);
+        }
         let result = render_one(&servo, &context, &job, started_at);
+        set_busy_until(None);
         let _ = job.reply.send(result);
     }
 }
@@ -1398,6 +1527,12 @@ impl Proxy {
         }
     }
 
+    /// Loads still waiting here: being checked, or requested on the page's
+    /// behalf.
+    fn outstanding(&self) -> usize {
+        self.checking.len() + self.in_flight.len()
+    }
+
     /// No check or request is outstanding, and none has started or finished
     /// for `quiet`.
     fn is_idle(&self, now: Instant, quiet: Duration) -> bool {
@@ -1458,13 +1593,16 @@ impl Proxy {
         self.tasks.insert(id, handle);
     }
 
-    /// Answer the redirect chains' cookie requests from Servo's jar. Only this
-    /// thread may touch the jar.
+    /// Pass the redirect chains' cookie requests on to Servo's jar. Only this
+    /// thread may touch the jar. Nothing here waits for Servo: a read is
+    /// answered from a callback that a later `spin_event_loop` runs, so a page
+    /// that floods Servo's resource thread cannot hold the render loop past its
+    /// deadline (#92).
     fn serve_cookies(&mut self, servo: &Servo) {
         while let Ok(request) = self.cookie_rx.try_recv() {
             match request {
                 CookieRequest::Read { url, reply } => {
-                    let _ = reply.send(cookie_header(servo, &url));
+                    request_cookie_header(servo, &url, reply);
                 }
                 CookieRequest::Store { url, set_cookies } => {
                     store_set_cookies(servo, &url, &set_cookies);
@@ -1784,22 +1922,44 @@ fn set_cookie_values(headers: &HeaderMap) -> Vec<String> {
 /// Store `set_cookies`, received from `url`, in Servo's jar. Servo stores only
 /// the responses it fetched itself, so the cookies of a proxied response are
 /// stored here. Must run on the render thread.
+///
+/// The store is sent without waiting for it: Servo's synchronous form blocks
+/// until its resource thread answers, which a flooding page can delay without
+/// bound (#92). Every cookie operation goes to that one thread over one
+/// channel, in order, so a read or a request sent after this store still sees
+/// the stored cookie.
 fn store_set_cookies(servo: &Servo, url: &url::Url, set_cookies: &[String]) {
     for text in set_cookies {
         if let Ok(cookie) = cookie::Cookie::parse(text.clone()) {
-            servo
-                .site_data_manager()
-                .set_cookie_for_url(url.clone(), cookie.into_owned(), None);
+            servo.site_data_manager().set_cookie_for_url(
+                url.clone(),
+                cookie.into_owned(),
+                Some(Box::new(|| {})),
+            );
         }
     }
 }
 
-/// The `Cookie` header for a request to `url` from Servo's jar, or `None` if
-/// the jar has no cookies for it. Must run on the render thread.
-fn cookie_header(servo: &Servo, url: &url::Url) -> Option<String> {
-    let cookies = servo
-        .site_data_manager()
-        .cookies_for_url(url.clone(), CookieSource::HTTP);
+/// Ask Servo's jar for the `Cookie` header of a request to `url`, and send it,
+/// or `None` if the jar has no cookies for it, to `reply`. The answer arrives
+/// in a later `spin_event_loop`, so this never blocks. Must run on the render
+/// thread.
+fn request_cookie_header(
+    servo: &Servo,
+    url: &url::Url,
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
+) {
+    servo.site_data_manager().cookies_for_url_async(
+        url.clone(),
+        CookieSource::HTTP,
+        move |cookies| {
+            let _ = reply.send(cookie_header(&cookies));
+        },
+    );
+}
+
+/// The `Cookie` header for `cookies`, or `None` if there are none.
+fn cookie_header(cookies: &[cookie::Cookie<'static>]) -> Option<String> {
     if cookies.is_empty() {
         return None;
     }
@@ -1813,14 +1973,22 @@ fn cookie_header(servo: &Servo, url: &url::Url) -> Option<String> {
 /// Forget everything earlier renders left behind: cookies, web storage and
 /// cached responses. Each render then behaves like a first visit, so a site
 /// whose bot protection flagged one visit does not block every later one.
+///
+/// Only web storage is listed here, because listing cookies would wait on
+/// Servo's resource thread. The cookies are cleared without waiting: the clear
+/// is queued on that thread ahead of every request of the next page, so the
+/// page never sees an earlier render's cookies. Clearing the cache still waits,
+/// because Servo has no form of it that does not; the render watchdog covers
+/// it (#92).
 fn reset_site_state(servo: &Servo) {
-    let sites = servo.site_data_manager().site_data(StorageType::all());
+    let storage = StorageType::Local | StorageType::Session;
+    let sites = servo.site_data_manager().site_data(storage);
     let names: Vec<String> = sites.iter().map(|site| site.name()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    servo.site_data_manager().clear_site_data(&names, storage);
     servo
         .site_data_manager()
-        .clear_site_data(&names, StorageType::Local | StorageType::Session);
-    servo.site_data_manager().clear_cookies(None);
+        .clear_cookies(Some(Box::new(|| {})));
     servo.network_manager().clear_cache();
 }
 
@@ -1871,6 +2039,18 @@ fn render_one(
 
         let held: Vec<WebResourceLoad> = delegate.held.borrow_mut().drain(..).collect();
         for load in held {
+            if proxy.outstanding() >= MAX_OUTSTANDING_LOADS {
+                // Every load Servo is still waiting on costs its resource thread
+                // work on each new request, so a page that floods requests is
+                // refused past the cap instead of slowing every render (#92).
+                tracing::debug!(
+                    host = %load.request.url.as_url().host_str().unwrap_or_default(),
+                    limit = MAX_OUTSTANDING_LOADS,
+                    "refused a load over the outstanding-load cap"
+                );
+                cancel_load(load);
+                continue;
+            }
             proxy.submit(load);
         }
         proxy.serve_cookies(servo);
@@ -2130,6 +2310,20 @@ static TEST_PANIC_NEXT_RENDER: std::sync::atomic::AtomicBool =
 #[cfg(feature = "__test-hooks")]
 pub fn test_panic_next_render() {
     TEST_PANIC_NEXT_RENDER.store(true, Ordering::SeqCst);
+}
+
+#[cfg(feature = "__test-hooks")]
+static TEST_STALL_NEXT_RENDER: Mutex<Option<Duration>> = Mutex::new(None);
+
+/// Makes the next render's render thread block for `stall` after the render
+/// has started, as a thread stuck in a call into Servo would. A test hook
+/// behind the non-default `__test-hooks` feature.
+#[cfg(feature = "__test-hooks")]
+#[doc(hidden)]
+pub fn test_stall_next_render(stall: Duration) {
+    if let Ok(mut guard) = TEST_STALL_NEXT_RENDER.lock() {
+        *guard = Some(stall);
+    }
 }
 #[cfg(feature = "__test-hooks")]
 static TEST_LOAD_CANCELS: AtomicU64 = AtomicU64::new(0);

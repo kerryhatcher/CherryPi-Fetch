@@ -246,8 +246,8 @@ pub async fn a_load_with_no_live_webview_is_cancelled() {
 /// race, so this scenario does not assert that one was made: with the cancel
 /// removed it fails on some runs, not all.
 /// [`a_load_with_no_live_webview_is_cancelled`] covers the cancel on every run.
-/// The interval is 20 ms, not 0: a fetch loop with no delay floods Servo's
-/// resource thread until the render thread's cookie lookups stall.
+/// The interval is 0, so the page floods Servo's resource thread: the render
+/// must still return on time (#92).
 pub async fn a_finished_render_makes_no_more_requests() {
     crate::common::setup();
     let flood = crate::common::serve("127.0.0.1:0", |request| {
@@ -257,7 +257,7 @@ pub async fn a_finished_render_makes_no_more_requests() {
             crate::common::Reply::html(
                 "<html><body>flooding<script>\
                  var n = 0;\
-                 setInterval(function () { fetch('/flood?' + (n++)); }, 20);\
+                 setInterval(function () { fetch('/flood?' + (n++)); }, 0);\
                  </script></body></html>",
             )
         }
