@@ -194,6 +194,8 @@ fn load_ca_bundle(path: &Path) -> Result<Vec<CertificateDer<'static>>, RenderErr
 fn tls_config_with_roots(
     extra_roots: &[CertificateDer<'static>],
 ) -> Result<rustls::ClientConfig, String> {
+    #[cfg(test)]
+    TLS_CONFIG_BUILDS.fetch_add(1, Ordering::SeqCst);
     let (provider, verifier) = verifier_with_roots(extra_roots)?;
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -205,6 +207,11 @@ fn tls_config_with_roots(
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
+
+/// How many times [`tls_config_with_roots`] has run, for the test that checks
+/// the proxied requests share one.
+#[cfg(test)]
+static TLS_CONFIG_BUILDS: AtomicU64 = AtomicU64::new(0);
 
 /// The certificate verifier behind [`tls_config_with_roots`], with its crypto
 /// provider: the platform's verifier, plus `extra_roots`.
@@ -226,17 +233,19 @@ fn verifier_with_roots(
     Ok((provider, Arc::new(verifier)))
 }
 
-/// The TLS settings for the proxied requests when a CA bundle is configured,
-/// built once. `None` without a bundle, which leaves reqwest's own defaults.
-fn bundle_tls_config() -> Option<Result<rustls::ClientConfig, String>> {
-    static BUNDLE_TLS: OnceLock<Result<rustls::ClientConfig, String>> = OnceLock::new();
-    config().ca_bundle.as_ref()?;
-    let certs = CA_CERTS.get()?;
-    Some(
-        BUNDLE_TLS
-            .get_or_init(|| tls_config_with_roots(certs))
-            .clone(),
-    )
+/// The TLS settings for the proxied requests, built once and shared by every
+/// client: the platform's verifier plus the CA bundle when one is configured,
+/// the same trust as Servo's own connections. Building them per request made
+/// each one load the system roots, which on macOS reads the keychain; a flood
+/// of fetches then starved the runtime (#100).
+fn proxy_tls_config() -> Result<rustls::ClientConfig, String> {
+    static PROXY_TLS: OnceLock<Result<rustls::ClientConfig, String>> = OnceLock::new();
+    PROXY_TLS
+        .get_or_init(|| {
+            let extra = CA_CERTS.get().map_or(&[][..], Vec::as_slice);
+            tls_config_with_roots(extra)
+        })
+        .clone()
 }
 
 /// The settings in effect, fixing the defaults if none were configured.
@@ -1683,9 +1692,7 @@ fn pinned_client(url: &url::Url, addrs: &[IpAddr]) -> Result<reqwest::Client, St
         .timeout(REQUEST_TIMEOUT)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(tls) = bundle_tls_config() {
-        builder = builder.use_preconfigured_tls(tls?);
-    }
+    builder = builder.use_preconfigured_tls(proxy_tls_config()?);
     if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) {
         let sockets: Vec<std::net::SocketAddr> = addrs
             .iter()
@@ -2422,6 +2429,22 @@ mod tests {
             body.len()
         );
         let _ = stream.write_all(resp.as_bytes());
+    }
+
+    /// Every proxied request builds its own client, so the TLS settings must be
+    /// built once and shared. Building them per request made macOS read the
+    /// keychain for each one, and a flood of fetches starved the runtime (#100).
+    #[test]
+    fn proxy_clients_share_one_tls_config() {
+        // pinned_client reads the process-wide config, so set the shared one
+        // first, as every test that may run first does.
+        assert_eq!(configure(unit_test_config()), Ok(()));
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let url = url::Url::parse("https://example.test/").unwrap();
+        for _ in 0..5 {
+            pinned_client(&url, &[]).unwrap();
+        }
+        assert_eq!(TLS_CONFIG_BUILDS.load(Ordering::SeqCst), 1);
     }
 
     #[test]
