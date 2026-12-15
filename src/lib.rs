@@ -2436,6 +2436,9 @@ mod tests {
     /// keychain for each one, and a flood of fetches starved the runtime (#100).
     #[test]
     fn proxy_clients_share_one_tls_config() {
+        // pinned_client reads the process-wide config, so set the shared one
+        // first, as every test that may run first does.
+        assert_eq!(configure(unit_test_config()), Ok(()));
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let url = url::Url::parse("https://example.test/").unwrap();
         for _ in 0..5 {
