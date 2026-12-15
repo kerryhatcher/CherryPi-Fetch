@@ -1096,7 +1096,7 @@ fn render_thread(jobs: mpsc::Receiver<Job>) {
             Err(e) => {
                 let message = format!("failed to start the http-refusing proxy: {e}");
                 for job in jobs {
-                    let _ = job.reply.send(Err(message.clone()));
+                    let _ = job.reply.send(Err(message.clone().into()));
                 }
                 return;
             }
